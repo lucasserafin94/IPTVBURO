@@ -445,16 +445,27 @@ class MergedCatalogueRepository(
     override fun search(
         query: String,
         limit: Int,
+        kidsMode: Boolean,
+        lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>>,
     ): List<XtreamCatalogItem> {
         val working = synchronized(lock) { members.filter { it.failure == null }.toList() }
-        if (working.size <= 1) return working.firstOrNull()?.repository?.search(query, limit).orEmpty()
+        if (working.size <= 1) {
+            return working
+                .firstOrNull()
+                ?.repository
+                ?.search(query, limit, kidsMode, lockedCategoryIdsByContentType)
+                .orEmpty()
+        }
 
         val contributions =
             working.map { member ->
                 MergedSources.Contribution(
                     sourceId = member.sourceId,
                     label = member.label,
-                    items = runCatching { member.repository.search(query, limit) }.getOrDefault(emptyList()),
+                    items =
+                        runCatching {
+                            member.repository.search(query, limit, kidsMode, lockedCategoryIdsByContentType)
+                        }.getOrDefault(emptyList()),
                 )
             }
         return MergedSources
@@ -497,6 +508,8 @@ class MergedCatalogueRepository(
     override fun findByTitles(
         normalisedTitles: Set<String>,
         limit: Int,
+        kidsMode: Boolean,
+        lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>>,
     ): List<XtreamCatalogItem> {
         val working = synchronized(lock) { members.filter { it.failure == null }.toList() }
         val contributions =
@@ -505,8 +518,14 @@ class MergedCatalogueRepository(
                     sourceId = member.sourceId,
                     label = member.label,
                     items =
-                        runCatching { member.repository.findByTitles(normalisedTitles, limit) }
-                            .getOrDefault(emptyList()),
+                        runCatching {
+                            member.repository.findByTitles(
+                                normalisedTitles,
+                                limit,
+                                kidsMode,
+                                lockedCategoryIdsByContentType,
+                            )
+                        }.getOrDefault(emptyList()),
                 )
             }
         return MergedSources

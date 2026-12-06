@@ -1,5 +1,8 @@
 package com.lucasserafin94.iptvburo.desktop.user
 
+import com.lucasserafin94.iptvburo.desktop.getLongText
+import com.lucasserafin94.iptvburo.desktop.putLongText
+import com.lucasserafin94.iptvburo.desktop.removeLongText
 import com.lucasserafin94.iptvburo.domain.model.ListeningHistoryEntry
 import com.lucasserafin94.iptvburo.domain.model.ListeningHistoryRules
 import com.lucasserafin94.iptvburo.domain.model.ListeningKind
@@ -40,7 +43,7 @@ class ListeningHistoryStore(
     fun historyFor(profileId: String?): Map<String, ListeningHistoryEntry> {
         val id = profileId ?: return emptyMap()
         migrateLegacyCounts(id)
-        val raw = preferences.get(historyKey(id), "")
+        val raw = preferences.getLongText(historyKey(id), "").orEmpty()
         if (raw.isBlank()) return emptyMap()
         return raw.split(RECORD_SEPARATOR)
             .mapNotNull { record -> decodeEntry(id, record) }
@@ -91,15 +94,14 @@ class ListeningHistoryStore(
     }
 
     fun clear(profileId: String) {
-        preferences.remove(historyKey(profileId))
+        preferences.removeLongText(historyKey(profileId))
         preferences.remove(migratedKey(profileId))
     }
 
     /**
      * Caps the stored history, dropping the least recently played first.
      *
-     * [Preferences] holds one string per key with a hard length limit, so history cannot grow
-     * without bound. Recency is the right thing to keep: a "most played" ranking survives trimming
+     * The whole history is one value rewritten on every play, so it cannot grow without bound. Recency is the right thing to keep: a "most played" ranking survives trimming
      * because a heavily played track is also a recently played one, whereas dropping by count would
      * throw away the entire "recently played" shelf.
      */
@@ -115,7 +117,7 @@ class ListeningHistoryStore(
         profileId: String,
         entries: Map<String, ListeningHistoryEntry>,
     ) {
-        preferences.put(
+        preferences.putLongText(
             historyKey(profileId),
             entries.values.joinToString(RECORD_SEPARATOR.toString(), transform = ::encodeEntry),
         )
@@ -140,7 +142,7 @@ class ListeningHistoryStore(
 
         val counts = runCatching { legacyCounts.countsFor(profileId) }.getOrNull().orEmpty()
         if (counts.isEmpty()) return
-        if (preferences.get(historyKey(profileId), "").isNotBlank()) return
+        if (!preferences.getLongText(historyKey(profileId), "").isNullOrBlank()) return
 
         val migrated =
             counts.entries.associate { (identity, count) ->
@@ -224,8 +226,7 @@ class ListeningHistoryStore(
 
     private companion object {
         /**
-         * Enough to rank the shelves many times over without approaching the preference value
-         * length limit. Matches the legacy store's cap so migration can never grow the data.
+         * Enough to rank the shelves many times over. Matches the legacy store's cap so migration can never grow the data.
          */
         const val MAX_TRACKED = 300
         const val RECORD_SEPARATOR = ';'

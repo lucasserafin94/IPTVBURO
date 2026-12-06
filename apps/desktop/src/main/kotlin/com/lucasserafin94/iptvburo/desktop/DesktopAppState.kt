@@ -1,6 +1,8 @@
 package com.lucasserafin94.iptvburo.desktop
 
+import com.lucasserafin94.iptvburo.desktop.playback.WebProfileFolders
 import com.lucasserafin94.iptvburo.desktop.playback.WebServiceBrowser
+import com.lucasserafin94.iptvburo.desktop.playback.WebView2Page
 import com.lucasserafin94.iptvburo.desktop.security.WebServiceSessionStore
 import com.lucasserafin94.iptvburo.domain.model.ViewerKind
 import com.lucasserafin94.iptvburo.domain.model.WebServiceBrand
@@ -671,8 +673,27 @@ class DesktopAppState(
         userStore.setWebServiceEnabled(profileId, brand.id, enabled)
         webServiceIds = userStore.webServiceIds(profileId)
         // Off means off: the saved sign-in goes with it, so turning it back on asks again.
-        if (!enabled) WebServiceSessionStore().clear(profileId, brand)
+        if (!enabled) forgetWebServiceSession(profileId, brand)
         if (!enabled && openedWebService?.id == brand.id) openedWebService = null
+    }
+
+    /**
+     * Forgets one profile's sign-in to one service, in whichever engine kept it.
+     *
+     * Only that profile's own folders for that service, which this app created. A page still open
+     * can hold its files for a moment, so the deletion itself runs in the background and, failing
+     * that, at the next start (see [WebProfileFolders]).
+     */
+    private fun forgetWebServiceSession(
+        profileId: String,
+        brand: WebServiceBrand,
+    ) {
+        WebServiceSessionStore().clear(profileId, brand)
+        listOf(WebView2Page.dataFolderFor(profileId, brand.id), webServiceProfileDirectory(profileId, brand.id))
+            .forEach { folder ->
+                WebProfileFolders.forget(folder)
+                WebProfileFolders.deleteForgottenSoon(folder.parent)
+            }
     }
 
     /**
@@ -699,7 +720,7 @@ class DesktopAppState(
             openedWebService = brand
             return null
         }
-        if (AppWindowLauncher.open(brand.homeUrl, webServiceProfileDirectory(profileId, brand.id))) return null
+        if (AppWindowLauncher.open(brand.homeUrl, WebProfileFolders.current(webServiceProfileDirectory(profileId, brand.id)))) return null
         return runCatching { openUriExternally(URI(brand.homeUrl)) }.getOrDefault(ExternalOpenResult.Failed)
     }
 
@@ -714,7 +735,7 @@ class DesktopAppState(
         serviceId: String,
     ): java.nio.file.Path {
         val safe = { value: String -> value.replace(Regex("[^A-Za-z0-9-]"), "_").take(64) }
-        return DesktopStorage.localData().resolve("web-profiles").resolve("${safe(profileId)}-${safe(serviceId)}")
+        return DesktopStorage.localData().resolve(WebProfileFolders.BROWSER_ROOT).resolve("${safe(profileId)}-${safe(serviceId)}")
     }
 
     /**
@@ -1044,7 +1065,54 @@ class DesktopAppState(
         // The music playlist belongs to the profile, so switching who is watching switches the
         // library along with the favourites.
         loadMusicLibrary()
+        openListOfActiveProfile()
         if (xtreamSummary != null) refreshXtreamPage(pageIndex = 0)
+    }
+
+    /** One connection on a profile's behalf at a time: the second waits instead of being dropped. */
+    private val profileListLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Connects the active profile's own list when another one is open.
+     *
+     * Nothing happens, and the open list stays, for a profile with no list of its own or whose list
+     * is gone, and while every list is browsed as one.
+     *
+     * The previous list leaves the screen before the new one is tried. A connection that fails then
+     * leaves an error and no catalogue, never the one belonging to whoever was watching before.
+     */
+    private suspend fun openListOfActiveProfile() =
+        profileListLock.withLock {
+            val profile = activeProfile ?: return@withLock
+            if (xtreamSummary != null && profile.sourceId == openSourceLibraryId) return@withLock
+            // A list the viewer is connecting by hand; two at once would end each other's session.
+            if (xtreamStatus is XtreamStatus.Connecting) return@withLock
+            val input = ownListOf(profile) ?: return@withLock
+            if (activeProfileId != profile.id) {
+                input.clear()
+                return@withLock
+            }
+            // The rebuild selectProfile started belongs to the list being closed.
+            parentalPolicyGeneration += 1
+            xtreamRepository.clear()
+            clearXtreamUiState()
+            multiviewChannelIds = emptyList()
+            multiviewOpen = false
+            xtreamStatus = XtreamStatus.Disconnected
+            connectXtream(input)
+        }
+
+    /** The stored credentials of [profile]'s own list, or null when it has none that can be opened. */
+    private suspend fun ownListOf(profile: DesktopProfile?): XtreamLoginInput? {
+        val sourceId = profile?.sourceId ?: return null
+        if (mergeAllSources) return null
+        return withContext(Dispatchers.IO) {
+            if (sourceLibrary.sources().none { it.id == sourceId }) {
+                null
+            } else {
+                runCatching { sourceLibrary.store(sourceId).load() }.getOrNull()
+            }
+        }
     }
 
     fun createProfile(name: String, isKids: Boolean, avatarIndex: Int = 0) {
@@ -1161,7 +1229,15 @@ class DesktopAppState(
         photoRevision += 1
         // Switching away from a deleted profile, rather than leaving the app pointing at one that
         // no longer exists.
-        if (activeProfileId == profileId) selectProfile(remaining.first().id)
+        if (activeProfileId == profileId) {
+            selectProfile(remaining.first().id)
+            streamingScope.launch { openListOfActiveProfile() }
+        }
+        // After the switch, which closes the deleted profile's service page.
+        WebServices.all.forEach { brand ->
+            userStore.setWebServiceEnabled(profileId, brand.id, false)
+            forgetWebServiceSession(profileId, brand)
+        }
     }
 
     /**
@@ -1172,6 +1248,10 @@ class DesktopAppState(
      * they are the user's own media, not a setting.
      */
     fun resetEverything() {
+        openedWebService = null
+        profiles.forEach { profile ->
+            WebServices.all.forEach { brand -> forgetWebServiceSession(profile.id, brand) }
+        }
         userStore.resetAll()
         favoriteKeys = emptySet()
         reminders = emptyList()
@@ -1189,6 +1269,10 @@ class DesktopAppState(
         // remembered-source.dpapi and catalog-cache/live.burocat were both still there, which is
         // how the app came back holding a catalogue with no session to go with it.
         rememberedXtreamStore.clear()
+        // The saved lists too: each keeps its password in a file of its own.
+        sourceLibrary.sources().forEach { source -> sourceLibrary.remove(source.id) }
+        openSourceLibraryId = null
+        savedSourcesRevision += 1
         xtreamRepository.clearIncludingDiskCache()
         activationKey = null
         audioOutput = AudioOutputMode.SYSTEM
@@ -1402,7 +1486,9 @@ class DesktopAppState(
                 if (existing != null) {
                     profiles.map { if (it.id == profile.id) profile else it }
                 } else {
-                    listOf(profile) + profiles.filterNot { it.name == profile.name }
+                    // Two people may share a name. Replacing by name deleted the other profile,
+                    // favourites and history with it.
+                    profiles + profile
                 }
             editingProfileId = null
             userStore.saveProfiles(profiles)
@@ -1443,13 +1529,13 @@ class DesktopAppState(
     /**
      * Points the next connection at a Stalker portal rather than an Xtream server.
      *
-     * Called by the source form before it connects, because the two protocols want different
+     * Called by [connectXtream] with what the credentials say about themselves, because the two protocols want different
      * things: a portal takes an address and a MAC where Xtream takes a username and a password.
      * Silently ignored when the repository cannot switch, which is the case in tests that inject a
      * single-protocol double — a form that refused to connect there would fail tests about
      * something else entirely.
      */
-    fun useStalkerForNextConnection(stalker: Boolean) {
+    private fun useStalkerForNextConnection(stalker: Boolean) {
         val switching = xtreamRepository as? SwitchingCatalogueRepository ?: return
         if (stalker) switching.useStalker() else switching.useXtream()
     }
@@ -1805,7 +1891,12 @@ class DesktopAppState(
      * forgetting a list actually forgets the password rather than orphaning it on disk.
      */
     fun removeSavedSource(sourceId: String) {
+        // The copy that reopens the last list at startup. Left behind, it signed in to the removed
+        // list on the next launch and saved it, password and all, over again.
+        val wasRemembered = rememberedSourceId() == sourceId
         sourceLibrary.remove(sourceId)
+        if (wasRemembered && rememberedSourceId() == null) rememberedXtreamStore.clear()
+        if (openSourceLibraryId == sourceId) openSourceLibraryId = null
         // Out of the open merge too, not only out of storage.
         //
         // Otherwise the credentials are gone but the loaded catalogue stays in the merge and the
@@ -1825,6 +1916,20 @@ class DesktopAppState(
             xtreamStatus = XtreamStatus.Disconnected
         }
         savedSourcesRevision += 1
+    }
+
+    /** The saved list that the next launch would reopen, or null when none matches. */
+    private fun rememberedSourceId(): String? {
+        val input = runCatching { rememberedXtreamStore.load() }.getOrNull() ?: return null
+        val server = input.copyServer()
+        val username = input.copyUsername()
+        return try {
+            sourceLibrary.findMatching(server, username)?.id
+        } finally {
+            Arrays.fill(server, ZERO_CHAR)
+            Arrays.fill(username, ZERO_CHAR)
+            input.clear()
+        }
     }
 
     /**
@@ -2682,7 +2787,17 @@ class DesktopAppState(
         private set
 
     private var discoverySession = SessionTaste()
-    private var discoverySeen: Set<String> = emptySet()
+
+    /** Raised when the deck stops being valid, so one still being built is thrown away. */
+    private var discoveryGeneration = 0L
+
+    /** Takes every card off the table: they were dealt for another profile, lock or list. */
+    private fun resetDiscovery() {
+        discoveryGeneration += 1
+        discoveryDeck = emptyList()
+        discoveryLoading = false
+        discoverySession = SessionTaste()
+    }
 
     /** The card on top, or null when the deck is spent. */
     val discoveryTop: XtreamCatalogItem?
@@ -2700,19 +2815,21 @@ class DesktopAppState(
         if (discoveryLoading) return
         if (xtreamSummary == null) return
         discoveryLoading = true
+        val generation = discoveryGeneration
 
         streamingScope.launch {
             val built =
                 runCatching {
                     withContext(Dispatchers.IO) { buildDiscoveryDeck(profileId) }
                 }.getOrDefault(emptyList())
+            if (generation != discoveryGeneration) return@launch
             discoveryDeck = built
             discoveryLoading = false
         }
     }
 
     private fun buildDiscoveryDeck(profileId: String): List<XtreamCatalogItem> {
-        discoverySeen = userStore.discoverySeen(profileId)
+        val discoverySeen = userStore.discoverySeen(profileId)
 
         // Everything the catalogue holds, through the same paged walk the cache fill uses — which
         // applies the parental filter, so a Kids profile is never offered a card it may not open.
@@ -2801,8 +2918,8 @@ class DesktopAppState(
         if (verdict == DiscoveryVerdict.KEPT && key !in favoriteKeys) toggleFavorite(item)
 
         discoverySession = discoverySession.after(item.categoryIds, verdict)
-        discoverySeen = discoverySeen + key
-        userStore.setDiscoverySeen(profileId, discoverySeen)
+        // Added to what this profile has stored, never to a copy that may be another profile's.
+        userStore.setDiscoverySeen(profileId, userStore.discoverySeen(profileId) + key)
         discoveryDeck = discoveryDeck.filterNot { held -> held.contentIdentity().key == key }
     }
 
@@ -4766,6 +4883,9 @@ class DesktopAppState(
         return computed
     }
 
+    private fun lockedCategoryIdsByContentType(): Map<XtreamContentType, Set<String>> =
+        XtreamContentType.entries.associateWith { type -> lockedCategoryIdsForBrowsing(type) }
+
     private fun explicitCategoryIds(
         contentType: XtreamContentType,
         storedIds: Set<String>,
@@ -5157,6 +5277,8 @@ class DesktopAppState(
         movieAppearances.clear()
         dailyHomeStatus = DailyHomeStatus.Idle
         heroSynopsis = emptyMap()
+        clearGlobalSearch()
+        resetDiscovery()
         // History and Continue watching resolve items directly instead of reading xtreamPage. Their
         // getters now apply the policy too; this bump makes a visible row recompute immediately.
         continueWatchingRevision += 1
@@ -5164,11 +5286,13 @@ class DesktopAppState(
         if (xtreamSummary == null) return
         val contentType = xtreamContentType
         val rebuildHome = destination == DesktopDestination.HOME
+        val rebuildDiscovery = destination == DesktopDestination.DISCOVER
         xtreamStatus = XtreamStatus.LoadingCatalog(contentType)
         streamingScope.launch {
             try {
                 refreshXtreamPage(pageIndex = 0)
                 if (rebuildHome) loadDailyHome()
+                if (rebuildDiscovery && policyGeneration == parentalPolicyGeneration) loadDiscoveryDeck()
                 if (policyGeneration == parentalPolicyGeneration) {
                     xtreamStatus = XtreamStatus.Connected
                 }
@@ -6014,6 +6138,14 @@ class DesktopAppState(
             listOf(XtreamContentType.MOVIE, XtreamContentType.SERIES, XtreamContentType.LIVE)
                 .firstNotNullOfOrNull { contentType ->
                     xtreamRepository.itemByContentKey(contentType, link.identity.key)
+                        // A link opens what this profile could have found by itself, and no more.
+                        ?.takeIf { item ->
+                            xtreamRepository.isAllowedForBrowsing(
+                                item,
+                                kidsMode = activeProfile?.isKids == true,
+                                lockedCategoryIds = lockedCategoryIdsForBrowsing(contentType),
+                            )
+                        }
                 }
 
         pendingShareLink = null
@@ -6481,6 +6613,26 @@ class DesktopAppState(
             }
         }
 
+    /**
+     * Connects a list the viewer typed in, and makes it the active profile's own.
+     *
+     * The next start opens the profile's list. Left pointing at the previous one, somebody who had
+     * changed provider was taken back to the expired subscription every time. Not while every list
+     * is browsed as one: there, another list is added rather than chosen.
+     */
+    suspend fun connectListByHand(
+        input: XtreamLoginInput,
+        listLabel: String = "",
+    ) {
+        val profileId = activeProfileId
+        connectXtream(input, listLabel)
+        val opened = openSourceLibraryId ?: return
+        if (xtreamSummary == null || xtreamStatus is XtreamStatus.Error || mergeAllSources) return
+        if (profiles.none { it.id == profileId && it.sourceId != opened }) return
+        profiles = profiles.map { if (it.id == profileId) it.copy(sourceId = opened) else it }
+        userStore.saveProfiles(profiles)
+    }
+
     suspend fun connectXtream(
         input: XtreamLoginInput,
         /**
@@ -6504,6 +6656,10 @@ class DesktopAppState(
             return
         }
         xtreamStatus = XtreamStatus.Connecting
+        // Before anything else, and for every route here: a portal restored at startup went to the
+        // Xtream client, which was the only protocol the app remembered.
+        val stalkerPortal = input.stalkerPortal
+        useStalkerForNextConnection(stalkerPortal)
         seriesDetailsStatus = SeriesDetailsStatus.Idle
         movieDetailsStatus = MovieDetailsStatus.Idle
         movieAppearances.clear()
@@ -6519,6 +6675,9 @@ class DesktopAppState(
                     xtreamRepository.authenticateAndLoadInitial(input, onProgress)
                 }
             }.onSuccess { summary ->
+                // Until the entry below is found: a list the library could not take is not the one
+                // that was open before it.
+                openSourceLibraryId = null
                 // Recorded in the library so it appears by name under "usar uma lista ja
                 // configurada", the same as one added during onboarding. Before this, a
                 // subscription connected from the form was usable but nameless — it never showed
@@ -6561,7 +6720,7 @@ class DesktopAppState(
                     withContext(Dispatchers.IO) {
                         sourceLibrary
                             .store(entry.id)
-                            .save(rememberedServer, rememberedUsername, rememberedPassword)
+                            .save(rememberedServer, rememberedUsername, rememberedPassword, stalkerPortal)
                     }
                 }
                 // A transient DPAPI/filesystem problem must not discard an already authenticated
@@ -6572,6 +6731,7 @@ class DesktopAppState(
                             server = rememberedServer,
                             username = rememberedUsername,
                             password = rememberedPassword,
+                            stalkerPortal = stalkerPortal,
                         )
                     }
                 }.onFailure { error ->
@@ -6583,6 +6743,12 @@ class DesktopAppState(
                     // putting in a log that gets pasted into chats.
                     println("BURO session not remembered: ${error::class.simpleName}")
                 }
+                // Everything below was worked out from the previous list. Its locked categories in
+                // particular say nothing about this one's, and neither do its unlocked ones.
+                unlockedCategories.clear()
+                parentalRevision += 1
+                clearGlobalSearch()
+                resetDiscovery()
                 xtreamSummary = summary
                 selectedSourceId = summary.sourceId
                 xtreamContentType = XtreamContentType.LIVE
@@ -6814,7 +6980,10 @@ class DesktopAppState(
          */
         onProgress: (fraction: Float, label: String) -> Unit = { _, _ -> },
     ) {
-        val merged = (xtreamRepository as? SwitchingCatalogueRepository)?.merging ?: return
+        val switching = xtreamRepository as? SwitchingCatalogueRepository ?: return
+        // A portal is browsed on its own, so lists read into the merge now would never be shown.
+        if (switching.isStalker) return
+        val merged = switching.merging ?: return
         // The library entry the open session belongs to, recorded when it connected.
         //
         // Not the session's own id: that is generated from the credentials and never matches a
@@ -6841,6 +7010,8 @@ class DesktopAppState(
             }
         }
         mergeFailures = merged.failedSources
+        // More lists, more categories: what is locked has to be worked out again.
+        parentalRevision += 1
     }
 
     suspend fun restoreRememberedXtream() {
@@ -6856,28 +7027,57 @@ class DesktopAppState(
             // first screen a user ever sees, and it was in Portuguese whatever they had chosen.
             val stageText = DesktopStrings.of(language).shareStrings.startup
             startupStep(1, stageText.openingSession)
-            val input = withContext(Dispatchers.IO) { rememberedXtreamStore.load() } ?: return
+            // Sign-ins that were forgotten while their page still held the files.
+            WebProfileFolders.deleteLeftovers()
+            // Nothing remembered means the session was ended on purpose, and stays ended.
+            val remembered = withContext(Dispatchers.IO) { rememberedXtreamStore.load() } ?: return
 
             // The connect phase is four network round trips and used to sit under one unchanging
             // message, which on a slow provider is indistinguishable from a hang. It now reports
             // each one, and the bar moves within the phase rather than between phases.
-            connectXtream(input) { fraction, stage ->
-                startupProgressWithin(
-                    from = 0.2f,
-                    to = 0.7f,
-                    fraction = fraction,
-                    message =
-                        when (stage) {
-                            is SessionXtreamRepository.XtreamLoadStage.Authenticating -> stageText.openingSession
-                            is SessionXtreamRepository.XtreamLoadStage.Categories ->
-                                when (stage.contentType) {
-                                    XtreamContentType.LIVE -> stageText.loadingLiveCategories
-                                    XtreamContentType.MOVIE -> stageText.loadingMovieCategories
-                                    XtreamContentType.SERIES -> stageText.loadingSeriesCategories
-                                }
-                            is SessionXtreamRepository.XtreamLoadStage.Channels -> stageText.loadingLiveCategories
-                        },
-                )
+            //
+            // Under the same lock as a profile switch: a profile picked while this runs waits for
+            // it, and then opens its own list.
+            profileListLock.withLock {
+                if (xtreamSummary != null) {
+                    remembered.clear()
+                    return@withLock
+                }
+                // The active profile's own list, not whichever happened to be opened last.
+                val own = ownListOf(activeProfile)
+                val reportStage = { fraction: Float, stage: SessionXtreamRepository.XtreamLoadStage ->
+                    startupProgressWithin(
+                        from = 0.2f,
+                        to = 0.7f,
+                        fraction = fraction,
+                        message =
+                            when (stage) {
+                                is SessionXtreamRepository.XtreamLoadStage.Authenticating -> stageText.openingSession
+                                is SessionXtreamRepository.XtreamLoadStage.Categories ->
+                                    when (stage.contentType) {
+                                        XtreamContentType.LIVE -> stageText.loadingLiveCategories
+                                        XtreamContentType.MOVIE -> stageText.loadingMovieCategories
+                                        XtreamContentType.SERIES -> stageText.loadingSeriesCategories
+                                    }
+                                is SessionXtreamRepository.XtreamLoadStage.Channels -> stageText.loadingLiveCategories
+                            },
+                    )
+                }
+                if (own == null) {
+                    connectXtream(remembered, onProgress = reportStage)
+                    return@withLock
+                }
+                // Asked before connecting, which replaces what is remembered.
+                val lastListIsAnother = withContext(Dispatchers.IO) { rememberedSourceId() } != activeProfile?.sourceId
+                connectXtream(own, onProgress = reportStage)
+                // Profiles saved before a list connected by hand became theirs can still name an
+                // expired one, so the last list that worked is tried too. Never for a child, who
+                // would be handed somebody else's catalogue.
+                if (xtreamStatus is XtreamStatus.Error && lastListIsAnother && activeProfile?.isKids != true) {
+                    connectXtream(remembered, onProgress = reportStage)
+                } else {
+                    remembered.clear()
+                }
             }
             // The other subscriptions, when the viewer asked for one catalogue.
             //
@@ -7907,6 +8107,8 @@ class DesktopAppState(
         //
         // TMDb has already named everything they are in. Turning that into "which of these do I
         // own" is a lookup against the library, which is held in memory and costs nothing.
+        val kidsMode = activeProfile?.isKids == true
+        val lockedByType = lockedCategoryIdsByContentType()
         val discovered =
             withContext(Dispatchers.Default) {
                 val creditNames =
@@ -7918,7 +8120,7 @@ class DesktopAppState(
                 if (creditNames.isEmpty()) {
                     emptyList()
                 } else {
-                    xtreamRepository.findByTitles(creditNames, MAX_FILMOGRAPHY_ITEMS)
+                    xtreamRepository.findByTitles(creditNames, MAX_FILMOGRAPHY_ITEMS, kidsMode, lockedByType)
                 }
             }
         // The user may have navigated away while the sweep ran.
@@ -8136,9 +8338,19 @@ class DesktopAppState(
             return
         }
 
+        // The same limits as every other way into the catalogue, read before leaving this thread.
+        val kidsMode = activeProfile?.isKids == true
+        val lockedByType = lockedCategoryIdsByContentType()
         globalSearchJob =
             downloadScope.launch {
-                val found = withContext(Dispatchers.IO) { xtreamRepository.search(needle) }
+                val found =
+                    withContext(Dispatchers.IO) {
+                        xtreamRepository.search(
+                            needle,
+                            kidsMode = kidsMode,
+                            lockedCategoryIdsByContentType = lockedByType,
+                        )
+                    }
                 // Ignore an answer for a query the user has already moved on from.
                 if (globalSearchQuery.trim() == needle) globalSearchResults = found
             }
@@ -8276,6 +8488,8 @@ class DesktopAppState(
         dailySelectedItem = null
         heroSynopsis = emptyMap()
         unlockedCategories.clear()
+        clearGlobalSearch()
+        resetDiscovery()
     }
 
     /**

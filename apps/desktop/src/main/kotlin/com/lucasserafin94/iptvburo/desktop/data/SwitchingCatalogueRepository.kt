@@ -158,11 +158,20 @@ class SwitchingCatalogueRepository(
 
     override fun seriesDetails(seriesId: String): XtreamSeriesDetails = active.seriesDetails(seriesId)
 
-    override fun search(query: String, limit: Int): List<XtreamCatalogItem> =
-        active.search(query, limit)
+    override fun search(
+        query: String,
+        limit: Int,
+        kidsMode: Boolean,
+        lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>>,
+    ): List<XtreamCatalogItem> = active.search(query, limit, kidsMode, lockedCategoryIdsByContentType)
 
-    override fun findByTitles(normalisedTitles: Set<String>, limit: Int): List<XtreamCatalogItem> =
-        active.findByTitles(normalisedTitles, limit)
+    override fun findByTitles(
+        normalisedTitles: Set<String>,
+        limit: Int,
+        kidsMode: Boolean,
+        lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>>,
+    ): List<XtreamCatalogItem> =
+        active.findByTitles(normalisedTitles, limit, kidsMode, lockedCategoryIdsByContentType)
 
     override fun releasesForYear(
         type: XtreamContentType,

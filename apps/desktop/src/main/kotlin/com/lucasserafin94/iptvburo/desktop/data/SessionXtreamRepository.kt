@@ -518,6 +518,8 @@ class SessionXtreamRepository(
     override fun search(
         query: String,
         limit: Int,
+        kidsMode: Boolean,
+        lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>>,
     ): List<XtreamCatalogItem> {
         // Normalised, not raw. `contains` compares code points, so on a Portuguese catalogue
         // "chefao" found nothing while "Chefão" sat right there. The same normaliser the library
@@ -536,7 +538,14 @@ class SessionXtreamRepository(
             for (index in 0 until catalog.size) {
                 if (matches.size >= limit) break
                 val item = catalog.itemAt(index)
-                if (item.name.normalisedForMatching().contains(needle)) matches += item
+                // Filtered here rather than by the caller, so titles this viewer may not open
+                // never take the place of ones they may within [limit].
+                if (
+                    item.name.normalisedForMatching().contains(needle) &&
+                    isAllowedForBrowsing(item, kidsMode, lockedCategoryIdsByContentType[contentType].orEmpty())
+                ) {
+                    matches += item
+                }
             }
         }
         return matches
@@ -558,6 +567,8 @@ class SessionXtreamRepository(
     override fun findByTitles(
         normalisedTitles: Set<String>,
         limit: Int,
+        kidsMode: Boolean,
+        lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>>,
     ): List<XtreamCatalogItem> {
         if (normalisedTitles.isEmpty()) return emptyList()
         val loaded =
@@ -572,7 +583,9 @@ class SessionXtreamRepository(
                 // The name first, which is a field read; the item is only built once it matches,
                 // because itemAt allocates and this runs over the whole catalogue.
                 if (catalog.nameAt(index).normalisedForMatching() in normalisedTitles) {
-                    matches += catalog.itemAt(index)
+                    val item = catalog.itemAt(index)
+                    val locked = lockedCategoryIdsByContentType[item.contentType].orEmpty()
+                    if (isAllowedForBrowsing(item, kidsMode, locked)) matches += item
                 }
             }
         }

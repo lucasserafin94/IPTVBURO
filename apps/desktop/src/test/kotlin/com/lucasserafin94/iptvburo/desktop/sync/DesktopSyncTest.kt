@@ -86,6 +86,40 @@ class DesktopSyncTest {
             assertEquals(4, sync.loadLedger().revision, "the revision seen was not remembered")
         }
 
+    /**
+     * With more favourites than one preference value holds, the ledger stopped being saved. A
+     * favourite removed after that was never reported as removed, and the household sent it back.
+     */
+    @Test
+    fun `a removal is still sent once the household has many favourites`() {
+        val server = MockWebServer().apply { start() }
+        val node = com.lucasserafin94.iptvburo.desktop.MemoryPreferences()
+        try {
+            val client = SyncClient(OkHttpClient(), server.url("/").toString(), FakeProver)
+            val favourites = (1..150).mapNotNull { syncFavoriteFor("Ana", "movie:um-filme-$it:2024") }
+            repeat(10) { server.enqueue(json("""{"ok":true,"revision":7,"hasMore":false,"records":[]}""")) }
+            DesktopSync(client, node, clock = { 1_000L }).exchange(favourites, listOf("Ana"))
+            val before = server.requestCount
+            repeat(before) { server.takeRequest() }
+
+            // A new instance, as after a restart: only what was stored counts.
+            DesktopSync(client, node, clock = { 2_000L }).exchange(favourites.drop(1), listOf("Ana"))
+
+            val sent =
+                (before until server.requestCount).flatMap {
+                    JsonParser
+                        .parseString(server.takeRequest().body.readUtf8())
+                        .asJsonObject
+                        .getAsJsonArray("records")
+                        .toList()
+                }
+            assertEquals(1, sent.size, "unchanged favourites were sent again")
+            assertTrue(sent.single().asJsonObject.get("deleted").asBoolean, "the removal was not sent")
+        } finally {
+            server.shutdown()
+        }
+    }
+
     @Test
     fun `being dropped from the household stops the background sync`() =
         withSync { sync, server ->

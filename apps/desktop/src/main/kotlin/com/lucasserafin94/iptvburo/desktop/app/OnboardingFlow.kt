@@ -269,6 +269,19 @@ class AccountSetupDraft {
      * connection returns to this screen, and a key the user pasted must still be there.
      */
     val metadataKey = mutableStateOf("")
+
+    /** Back to an empty form, credentials included, for the next profile. */
+    fun reset() {
+        profileName.value = ""
+        avatarIndex.value = 0
+        listLabel.value = ""
+        server.value = ""
+        username.value = ""
+        password.value = ""
+        reusedSourceId.value = null
+        musicPlaylist.value = null
+        metadataKey.value = ""
+    }
 }
 
 /**

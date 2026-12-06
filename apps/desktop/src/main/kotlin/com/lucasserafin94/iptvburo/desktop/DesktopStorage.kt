@@ -34,6 +34,14 @@ object DesktopStorage {
         return base.resolve("lucasserafin94").resolve("IPTVBURO")
     }
 
+    /** The folder the first versions wrote to, which the installer also owns. Read to migrate from. */
+    fun legacyLocalData(): Path {
+        testRoot?.let { root -> return Path.of(System.getProperty("java.io.tmpdir"), root, "legacy") }
+        val localAppData = System.getenv("LOCALAPPDATA")?.takeIf(String::isNotBlank)
+        val base = localAppData?.let(Path::of) ?: Path.of(System.getProperty("user.home"), "AppData", "Local")
+        return base.resolve("IPTVBURO")
+    }
+
     /** `~/.iptvburo/<parts>`: caches, logs and the licence file. */
     fun homeData(vararg parts: String): Path {
         val base =

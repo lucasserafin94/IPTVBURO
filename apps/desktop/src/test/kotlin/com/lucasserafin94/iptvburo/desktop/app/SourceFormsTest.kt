@@ -35,7 +35,7 @@ class SourceFormsTest {
     @Test
     fun `the name reaches the library`() {
         assertTrue(
-            login.contains("onConnect(form.consume(), listLabel.trim())"),
+            login.contains("onConnect(form.consume(portal), listLabel.trim())"),
             "o nome nao sai do formulario",
         )
         assertTrue(

@@ -57,7 +57,7 @@ class GitHubReleaseUpdaterTest {
             "DESKTOP_VERSION must carry three numbers or the comparator misreads it: '$DESKTOP_VERSION'",
         )
         assertEquals(
-            "https://api.github.com/repos/serafinnike-create/IPTVBURO/releases?per_page=20",
+            "https://api.github.com/repositories/1325839099/releases?per_page=20",
             DESKTOP_RELEASES_URL,
         )
         assertFalse(
@@ -91,7 +91,8 @@ class GitHubReleaseUpdaterTest {
                       "name": "Preview 0.2 alpha 5",
                       "assets": [{
                         "name": "IPTV-BURO-v0.2.0-alpha.5-windows-x64-unsigned.msi",
-                        "browser_download_url": "https://github.com/serafinnike-create/IPTVBURO/releases/download/v0.2.0-alpha.5/IPTV-BURO-v0.2.0-alpha.5-windows-x64-unsigned.msi",
+                        "id": 101,
+                        "browser_download_url": "https://github.com/lucasserafin94/IPTVBURO/releases/download/v0.2.0-alpha.5/IPTV-BURO-v0.2.0-alpha.5-windows-x64-unsigned.msi",
                         "size": 1234,
                         "digest": "sha256:${"0".repeat(64)}"
                       }]
@@ -127,7 +128,8 @@ class GitHubReleaseUpdaterTest {
                       "tag_name": "v2.1.0-alpha.1",
                       "assets": [{
                         "name": "IPTV-BURO-v2.1.0-alpha.1-windows-x64-unsigned.msi",
-                        "browser_download_url": "https://github.com/serafinnike-create/IPTVBURO/releases/download/v2.1.0-alpha.1/IPTV-BURO-v2.1.0-alpha.1-windows-x64-unsigned.msi",
+                        "id": 102,
+                        "browser_download_url": "https://github.com/lucasserafin94/IPTVBURO/releases/download/v2.1.0-alpha.1/IPTV-BURO-v2.1.0-alpha.1-windows-x64-unsigned.msi",
                         "size": 1234,
                         "digest": "sha256:${"1".repeat(64)}"
                       }]
@@ -164,7 +166,8 @@ class GitHubReleaseUpdaterTest {
                       "tag_name": "v2.0.1",
                       "assets": [{
                         "name": "IPTV-BURO-v2.0.1-windows-x64-unsigned.msi",
-                        "browser_download_url": "https://github.com/serafinnike-create/IPTVBURO/releases/download/v2.0.1/IPTV-BURO-v2.0.1-windows-x64-unsigned.msi",
+                        "id": 103,
+                        "browser_download_url": "https://github.com/lucasserafin94/IPTVBURO/releases/download/v2.0.1/IPTV-BURO-v2.0.1-windows-x64-unsigned.msi",
                         "size": 1234,
                         "digest": "sha256:${"2".repeat(64)}"
                       }]
@@ -207,12 +210,14 @@ class GitHubReleaseUpdaterTest {
                       "tag_name": "v2.0.1",
                       "assets": [{
                         "name": "IPTV-BURO-v2.0.1-windows-x64-unsigned.msi",
-                        "browser_download_url": "https://github.com/serafinnike-create/IPTVBURO/releases/download/v2.0.1/IPTV-BURO-v2.0.1-windows-x64-unsigned.msi",
+                        "id": 104,
+                        "browser_download_url": "https://github.com/lucasserafin94/IPTVBURO/releases/download/v2.0.1/IPTV-BURO-v2.0.1-windows-x64-unsigned.msi",
                         "size": 1234,
                         "digest": "sha256:${"2".repeat(64)}"
                       }, {
                         "name": "IPTV-BURO-v2.0.1-windows-x64.msi",
-                        "browser_download_url": "https://github.com/serafinnike-create/IPTVBURO/releases/download/v2.0.1/IPTV-BURO-v2.0.1-windows-x64.msi",
+                        "id": 105,
+                        "browser_download_url": "https://github.com/lucasserafin94/IPTVBURO/releases/download/v2.0.1/IPTV-BURO-v2.0.1-windows-x64.msi",
                         "size": 1234,
                         "digest": "sha256:${"3".repeat(64)}"
                       }]
@@ -246,7 +251,8 @@ class GitHubReleaseUpdaterTest {
                       "tag_name": "v2.0.1",
                       "assets": [{
                         "name": "IPTV-BURO-v2.0.1-windows-x64.msi",
-                        "browser_download_url": "https://github.com/serafinnike-create/IPTVBURO/releases/download/v2.0.1/IPTV-BURO-v2.0.1-windows-x64.msi",
+                        "id": 106,
+                        "browser_download_url": "https://github.com/lucasserafin94/IPTVBURO/releases/download/v2.0.1/IPTV-BURO-v2.0.1-windows-x64.msi",
                         "size": 1234,
                         "digest": "sha256:${"3".repeat(64)}"
                       }]
@@ -283,13 +289,15 @@ class GitHubReleaseUpdaterTest {
                       "assets": [
                         {
                           "name": "IPTVBURO-0.2.6.msi",
-                          "browser_download_url": "https://github.com/serafinnike-create/IPTVBURO/releases/download/v0.2.0-alpha.9/IPTVBURO-0.2.6.msi",
+                          "id": 107,
+                          "browser_download_url": "https://github.com/lucasserafin94/IPTVBURO/releases/download/v0.2.0-alpha.9/IPTVBURO-0.2.6.msi",
                           "size": 10,
                           "digest": "sha256:${"a".repeat(64)}"
                         },
                         {
                           "name": "IPTV-BURO-v0.2.0-alpha.9-windows-x64.msi",
-                          "browser_download_url": "https://github.com/serafinnike-create/IPTVBURO/releases/download/v0.2.0-alpha.9/IPTV-BURO-v0.2.0-alpha.9-windows-x64.msi",
+                          "id": 108,
+                          "browser_download_url": "https://github.com/lucasserafin94/IPTVBURO/releases/download/v0.2.0-alpha.9/IPTV-BURO-v0.2.0-alpha.9-windows-x64.msi",
                           "size": 20,
                           "digest": "sha256:${"b".repeat(64)}"
                         }
@@ -317,7 +325,7 @@ class GitHubReleaseUpdaterTest {
     }
 
     @Test
-    fun `an installer from another github repository is refused`() = runBlocking {
+    fun `a download only ever comes from this repository whoever owns it`() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(
                 MockResponse().setBody(
@@ -327,6 +335,7 @@ class GitHubReleaseUpdaterTest {
                       "tag_name": "v99.0.0",
                       "assets": [{
                         "name": "IPTV-BURO-v99.0.0-windows-x64.msi",
+                        "id": 109,
                         "browser_download_url": "https://github.com/example/other/releases/download/v99.0.0/IPTV-BURO-v99.0.0-windows-x64.msi",
                         "size": 1234,
                         "digest": "sha256:${"c".repeat(64)}"
@@ -344,7 +353,22 @@ class GitHubReleaseUpdaterTest {
                     currentVersion = "2.0.0-alpha.1",
                 ).check()
 
-            assertIs<UpdateCheckResult.Failed>(result)
+            // The link in the answer names another owner, as every one did after the repository
+            // moved. It is not followed: the address is built from the asset's id.
+            assertIs<UpdateCheckResult.Available>(result)
+            assertEquals(
+                "https://api.github.com/repositories/1325839099/releases/assets/109",
+                result.release.downloadUrl,
+            )
+            requireTrustedDownloadUrl(result.release.downloadUrl)
+            listOf(
+                "https://github.com/example/other/releases/download/v99.0.0/IPTV-BURO-v99.0.0-windows-x64.msi",
+                "https://api.github.com/repositories/1/releases/assets/109",
+                "https://api.github.com/repositories/1325839099/releases/assets/../../1/releases/assets/109",
+                "http://api.github.com/repositories/1325839099/releases/assets/109",
+            ).forEach { url ->
+                assertTrue(runCatching { requireTrustedDownloadUrl(url) }.isFailure, "must refuse $url")
+            }
         }
     }
 

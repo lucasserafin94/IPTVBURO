@@ -1,9 +1,11 @@
 package com.lucasserafin94.iptvburo.desktop.sync
 
+import com.lucasserafin94.iptvburo.desktop.getLongText
 import com.lucasserafin94.iptvburo.desktop.license.DeviceFingerprint
 import com.lucasserafin94.iptvburo.desktop.license.DeviceIdentityProvider
 import com.lucasserafin94.iptvburo.desktop.license.DeviceProofAction
 import com.lucasserafin94.iptvburo.desktop.license.LicenseEndpoints
+import com.lucasserafin94.iptvburo.desktop.putLongText
 import com.lucasserafin94.iptvburo.sync.FavoriteSync
 import com.lucasserafin94.iptvburo.sync.FavoriteSyncSession
 import com.lucasserafin94.iptvburo.sync.SyncClient
@@ -77,10 +79,10 @@ private class PreferencesSyncStore(private val preferences: Preferences) : SyncS
             runCatching { preferences.putBoolean(KEY_MEMBER, value) }
         }
 
-    override fun readLedger(): String? = preferences.get(KEY_LEDGER, null)
+    override fun readLedger(): String? = preferences.getLongText(KEY_LEDGER, null)
 
     override fun writeLedger(encoded: String) {
-        preferences.put(KEY_LEDGER, encoded)
+        preferences.putLongText(KEY_LEDGER, encoded)
     }
 
     private companion object {

@@ -61,6 +61,8 @@ class XtreamLoginInput(
     server: CharArray,
     username: CharArray,
     password: CharArray,
+    /** A Stalker/Ministra portal, whose MAC travels as the username, rather than an Xtream server. */
+    val stalkerPortal: Boolean = false,
 ) {
     private var serverChars = server
     private var usernameChars = username

@@ -43,13 +43,6 @@ fun XtreamLoginDialog(
      * Blank means "name it after the host", which is what the app did before the field existed.
      */
     onConnect: (XtreamLoginInput, listLabel: String) -> Unit,
-    /**
-     * Told which protocol the next connection speaks, before it is attempted.
-     *
-     * The repository is chosen for the whole app, so the form has to say which one this
-     * subscription is before handing over credentials that only one of them can read.
-     */
-    onProtocolChosen: (stalker: Boolean) -> Unit = {},
 ) {
     val form = remember { SecureXtreamLoginForm() }
     /**
@@ -80,7 +73,7 @@ fun XtreamLoginDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onConnect(form.consume(), listLabel.trim())
+                    onConnect(form.consume(portal), listLabel.trim())
                     onDismiss()
                 },
                 enabled = form.canSubmit,
@@ -126,10 +119,7 @@ fun XtreamLoginDialog(
                 ) {
                     Checkbox(
                         checked = portal,
-                        onCheckedChange = { chosen ->
-                            portal = chosen
-                            onProtocolChosen(chosen)
-                        },
+                        onCheckedChange = { chosen -> portal = chosen },
                     )
                     Text(
                         "Portal Stalker/Ministra (MAC)",
@@ -254,12 +244,13 @@ private class SecureXtreamLoginForm {
         password.replace(link.password)
     }
 
-    fun consume(): XtreamLoginInput {
+    fun consume(portal: Boolean): XtreamLoginInput {
         val input =
             XtreamLoginInput(
                 server = server.copyChars(),
                 username = username.copyChars(),
                 password = password.copyChars(),
+                stalkerPortal = portal,
             )
         clear()
         return input

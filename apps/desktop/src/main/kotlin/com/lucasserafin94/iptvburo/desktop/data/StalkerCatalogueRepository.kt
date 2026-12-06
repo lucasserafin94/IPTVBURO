@@ -249,21 +249,33 @@ class StalkerCatalogueRepository(
         )
     }
 
-    override fun search(query: String, limit: Int): List<XtreamCatalogItem> {
+    override fun search(
+        query: String,
+        limit: Int,
+        kidsMode: Boolean,
+        lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>>,
+    ): List<XtreamCatalogItem> {
         val needle = query.trim().lowercase(Locale.ROOT)
         if (needle.length < MIN_SEARCH_QUERY) return emptyList()
         return synchronized(lock) { catalogue.values.flatten() }
             .asSequence()
             .filter { it.name.lowercase(Locale.ROOT).contains(needle) }
+            .filter { isAllowedForBrowsing(it, kidsMode, lockedCategoryIdsByContentType[it.contentType].orEmpty()) }
             .take(limit)
             .toList()
     }
 
-    override fun findByTitles(normalisedTitles: Set<String>, limit: Int): List<XtreamCatalogItem> {
+    override fun findByTitles(
+        normalisedTitles: Set<String>,
+        limit: Int,
+        kidsMode: Boolean,
+        lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>>,
+    ): List<XtreamCatalogItem> {
         if (normalisedTitles.isEmpty()) return emptyList()
         return synchronized(lock) { catalogue.values.flatten() }
             .asSequence()
             .filter { item -> item.name.lowercase(Locale.ROOT).trim() in normalisedTitles }
+            .filter { isAllowedForBrowsing(it, kidsMode, lockedCategoryIdsByContentType[it.contentType].orEmpty()) }
             .take(limit)
             .toList()
     }

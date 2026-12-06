@@ -257,6 +257,11 @@ fun DesktopApp(
     // failure screens: state held there was discarded, so a wrong password emptied the whole form
     // and hid which field was actually wrong.
     val setupDraft = remember { AccountSetupDraft() }
+    // Forgotten once setup is over, finished or cancelled. Kept, the next "Add profile" opened with
+    // the previous profile's name, address and password already typed in.
+    LaunchedEffect(appState.onboarding) {
+        if (appState.onboarding is OnboardingStep.Done) setupDraft.reset()
+    }
     // Asked for from the playlist form, which is where somebody who cannot fill in three fields
     // actually gives up. The profile gate behind it has its own.
     var setupShowingDeviceCode by remember { mutableStateOf(false) }
@@ -1408,9 +1413,8 @@ fun DesktopApp(
                 XtreamLoginDialog(
                     onDismiss = { showXtreamLogin = false },
                     onConnect = { input, listLabel ->
-                        scope.launch { appState.connectXtream(input, listLabel) }
+                        scope.launch { appState.connectListByHand(input, listLabel) }
                     },
-                    onProtocolChosen = appState::useStalkerForNextConnection,
                 )
             }
 

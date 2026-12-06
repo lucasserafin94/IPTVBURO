@@ -16,9 +16,18 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 const val DESKTOP_VERSION = DESKTOP_RELEASE_VERSION
-internal const val DESKTOP_RELEASE_REPOSITORY = "serafinnike-create/IPTVBURO"
-internal const val DESKTOP_RELEASES_URL =
-    "https://api.github.com/repos/$DESKTOP_RELEASE_REPOSITORY/releases?per_page=20"
+
+/**
+ * The repository by its GitHub id, which survives a rename or a change of owner.
+ *
+ * It was addressed as "serafinnike-create/IPTVBURO" until the repository moved to lucasserafin94 in
+ * November 2026. GitHub redirected the release list, but every download link in it then named the
+ * new owner, the check for the old one refused them all, and no installed build could update.
+ */
+internal const val DESKTOP_RELEASE_REPOSITORY_ID = 1325839099L
+private const val DESKTOP_REPOSITORY_API = "https://api.github.com/repositories/$DESKTOP_RELEASE_REPOSITORY_ID"
+internal const val DESKTOP_RELEASES_URL = "$DESKTOP_REPOSITORY_API/releases?per_page=20"
+private const val DESKTOP_ASSETS_URL = "$DESKTOP_REPOSITORY_API/releases/assets/"
 
 sealed interface UpdateCheckResult {
     data object UpToDate : UpdateCheckResult
@@ -126,13 +135,14 @@ class GitHubReleaseUpdater(
                                 installers.firstOrNull { candidate ->
                                     candidate["name"].asString.contains(tag, ignoreCase = true)
                                 } ?: installers.firstOrNull() ?: return@mapNotNull null
-                            val downloadUrl = asset["browser_download_url"]?.asString ?: return@mapNotNull null
-                            requireTrustedDownloadUrl(downloadUrl)
+                            // Built from the asset's id, never taken from the answer: whatever the
+                            // list says, the download can only come from this repository.
+                            val assetId = asset["id"]?.asLong ?: return@mapNotNull null
                             DesktopRelease(
                                 version = tag,
                                 displayName = release["name"]?.asString?.takeIf(String::isNotBlank) ?: "IPTV BURO $tag",
                                 assetName = asset["name"].asString,
-                                downloadUrl = downloadUrl,
+                                downloadUrl = "$DESKTOP_ASSETS_URL$assetId",
                                 sizeBytes = asset["size"]?.asLong ?: 0L,
                                 sha256 = asset["digest"].asString.removePrefix("sha256:").lowercase(),
                             )
@@ -167,6 +177,8 @@ class GitHubReleaseUpdater(
                 val request =
                     Request.Builder()
                         .url(release.downloadUrl)
+                        // Without this the API describes the asset instead of sending it.
+                        .header("Accept", "application/octet-stream")
                         .header("User-Agent", "IPTV-BURO-Updater/$currentVersion")
                         .build()
                 client.newCall(request).execute().use { response ->
@@ -639,18 +651,9 @@ internal fun isWindowsInstallerName(value: String): Boolean =
 private fun isUnsignedPreviewInstaller(value: String): Boolean =
     value.contains("-unsigned", ignoreCase = true)
 
-private fun requireTrustedDownloadUrl(value: String) {
-    val uri = java.net.URI(value)
-    require(uri.scheme == "https")
-    require(uri.host.equals("github.com", ignoreCase = true))
-    require(uri.userInfo == null)
-    require(uri.port in setOf(-1, 443))
-    require(
-        uri.rawPath?.startsWith(
-            "/$DESKTOP_RELEASE_REPOSITORY/releases/download/",
-            ignoreCase = true,
-        ) == true,
-    )
+internal fun requireTrustedDownloadUrl(value: String) {
+    require(value.startsWith(DESKTOP_ASSETS_URL))
+    require(value.removePrefix(DESKTOP_ASSETS_URL).matches(Regex("[0-9]{1,19}")))
 }
 
 private fun sha256(path: Path): String =

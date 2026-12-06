@@ -256,4 +256,34 @@ class RetryBudgetTest {
         assertTrue(reconnectBackoffMillis(-5) >= FIRST_RECONNECT_DELAY_MILLIS)
         assertTrue(reconnectBackoffMillis(Int.MAX_VALUE) <= MAX_RECONNECT_DELAY_MILLIS)
     }
+
+    /**
+     * Waiting for the next attempt must not use one up. The player polls twice a second, and each
+     * poll used to count, so a film had no attempts left about a second after its first one.
+     */
+    @Test
+    fun `a film is reconnected three times, with the wait between them growing`() {
+        assertEquals(listOf(4_500L, 13_000L, 29_500L), reconnectTimes(liveStream = false, untilMillis = 300_000L))
+    }
+
+    @Test
+    fun `a live channel waits a little longer each time instead of a minute at once`() {
+        assertEquals(
+            listOf(4_500L, 13_000L, 29_500L, 62_000L, 122_500L, 183_000L),
+            reconnectTimes(liveStream = true, untilMillis = 200_000L),
+        )
+    }
+
+    /** When a stream that never comes back is reconnected, polling as the player does. */
+    private fun reconnectTimes(
+        liveStream: Boolean,
+        untilMillis: Long,
+    ): List<Long> {
+        val attempts = java.util.concurrent.atomic.AtomicInteger(0)
+        var startedAt = 0L
+        return (0L..untilMillis step 500L).filter { now ->
+            claimReconnect(attempts, liveStream, sinceLastStartMillis = now - startedAt)
+                .also { reconnected -> if (reconnected) startedAt = now }
+        }
+    }
 }

@@ -1,5 +1,8 @@
 package com.lucasserafin94.iptvburo.desktop.user
 
+import com.lucasserafin94.iptvburo.desktop.getLongText
+import com.lucasserafin94.iptvburo.desktop.putLongText
+import com.lucasserafin94.iptvburo.desktop.removeLongText
 import com.lucasserafin94.iptvburo.domain.model.MusicPlaylist
 import com.lucasserafin94.iptvburo.domain.model.MusicPlaylistKind
 import java.nio.charset.StandardCharsets
@@ -29,7 +32,7 @@ class MusicPlaylistStore(
      * the user the rest of them.
      */
     fun playlistsFor(profileId: String?): List<MusicPlaylist> {
-        val raw = profileId?.let { preferences.get(playlistsKey(it), "") }.orEmpty()
+        val raw = profileId?.let { preferences.getLongText(playlistsKey(it), "") }.orEmpty()
         if (raw.isBlank()) return emptyList()
         return raw.split(RECORD_SEPARATOR).mapNotNull(::decodePlaylist)
     }
@@ -41,7 +44,7 @@ class MusicPlaylistStore(
     ) {
         if (profileId == null) return
         val storable = playlists.filter { it.kind.holdsOwnTracks }.take(MAX_PLAYLISTS)
-        preferences.put(
+        preferences.putLongText(
             playlistsKey(profileId),
             storable.joinToString(RECORD_SEPARATOR.toString(), transform = ::encodePlaylist),
         )
@@ -110,7 +113,7 @@ class MusicPlaylistStore(
         return updated
     }
 
-    fun clear(profileId: String) = preferences.remove(playlistsKey(profileId))
+    fun clear(profileId: String) = preferences.removeLongText(playlistsKey(profileId))
 
     /**
      * One playlist as base64 fields.
@@ -162,7 +165,7 @@ class MusicPlaylistStore(
         String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8)
 
     private companion object {
-        /** Bounded so the preference value cannot outgrow the backing store's length limit. */
+        /** Bounded because the whole set is rewritten on every change. */
         const val MAX_PLAYLISTS = 100
         const val RECORD_SEPARATOR = ';'
         const val FIELD_SEPARATOR = ':'

@@ -249,6 +249,9 @@ class VlcDesktopPlayer(
     @Volatile
     private var canvas: Canvas? = null
 
+    /** The running [pollState] schedule, replaced when the engine is relaunched. */
+    private var pollTask: java.util.concurrent.ScheduledFuture<*>? = null
+
     /** The loopback port this player holds, released on dispose so it can be handed out again. */
     @Volatile
     private var claimedPort: Int? = null
@@ -570,6 +573,26 @@ class VlcDesktopPlayer(
     private fun retryOnControlThread(request: DesktopPlaybackRequest) {
         if (disposed.get()) return
         lastRequest = request
+        // An engine that died still has its control client, which can only fail: Retry went on
+        // sending it commands and never brought the player back. Forgotten here, so the branch
+        // below starts a new one.
+        val engineDied =
+            synchronized(processLock) {
+                val dead = process?.isAlive == false
+                if (dead) {
+                    process = null
+                    remote = null
+                }
+                dead
+            }
+        if (engineDied) {
+            releaseClaimedPort()
+            runCatching { configFile?.delete() }
+            configFile = null
+            everPlayed = false
+            unhealthySince = 0L
+            startRetries.set(0)
+        }
         val control = synchronized(processLock) { remote }
         if (control == null) {
             // No engine to talk to: relaunch it from scratch rather than reporting success.
@@ -905,7 +928,9 @@ class VlcDesktopPlayer(
         // guard the closing player threw RejectedExecutionException out of the control thread.
         if (request.startPositionMillis > 0L) pendingSeekMillis = request.startPositionMillis
         runCatching {
-            executor.scheduleWithFixedDelay(::pollState, 250, 500, TimeUnit.MILLISECONDS)
+            // One poll loop per player: a relaunch would otherwise add a second to the first's.
+            pollTask?.cancel(false)
+            pollTask = executor.scheduleWithFixedDelay(::pollState, 250, 500, TimeUnit.MILLISECONDS)
         }
     }
 
@@ -1083,9 +1108,13 @@ class VlcDesktopPlayer(
                 // returned its budget, and then give up for good. A channel carries no end, so a
                 // drop is always a network event and reopening is always right — the spacing below
                 // is what keeps that from becoming a flood.
-                mayReconnect(liveStream = liveStream, consecutiveFailures = startRetries.get()) &&
-                System.currentTimeMillis() - mediaStartedAt >
-                    reconnectBackoffMillis(startRetries.getAndIncrement())
+                //
+                // Last, because a yes here spends the attempt.
+                claimReconnect(
+                    attempts = startRetries,
+                    liveStream = liveStream,
+                    sinceLastStartMillis = System.currentTimeMillis() - mediaStartedAt,
+                )
             ) {
                 // The duration is the number that matters. "Reconnected" alone never said whether
                 // the grace was too short — a stop of 5s and a stop of 5 minutes read identically,
@@ -1151,7 +1180,10 @@ class VlcDesktopPlayer(
                                 text.playerStalled
                             // Out of attempts on a film that dropped: say so and offer the retry,
                             // instead of sitting on a frozen frame.
+                            // Not before the last attempt has had its own time to start playing.
                             filmDropped && !mayReconnect(liveStream = false, consecutiveFailures = startRetries.get()) &&
+                                System.currentTimeMillis() - mediaStartedAt >
+                                reconnectBackoffMillis(MAX_FILM_RECONNECTS - 1) &&
                                 shouldTreatStopAsDrop(unhealthyForMillis, networkCachingMillis) ->
                                 text.playerStopped
                             else -> null
@@ -1627,6 +1659,25 @@ internal fun mayReconnect(
     liveStream: Boolean,
     consecutiveFailures: Int,
 ): Boolean = if (liveStream) true else consecutiveFailures < MAX_FILM_RECONNECTS
+
+/**
+ * Whether to reconnect on this poll, spending one of [attempts] only when the answer is yes.
+ *
+ * The count used to go up inside the comparison with the backoff, so every poll that was merely
+ * waiting spent an attempt too: two polls a second, and a film's three were gone about a second
+ * after its first reconnection, while a live channel jumped straight to the longest wait.
+ */
+internal fun claimReconnect(
+    attempts: java.util.concurrent.atomic.AtomicInteger,
+    liveStream: Boolean,
+    sinceLastStartMillis: Long,
+): Boolean {
+    val used = attempts.get()
+    if (!mayReconnect(liveStream, used)) return false
+    if (sinceLastStartMillis <= reconnectBackoffMillis(used)) return false
+    attempts.incrementAndGet()
+    return true
+}
 
 /**
  * How long to wait before the next attempt, given how many have just failed.

@@ -1,5 +1,8 @@
 package com.lucasserafin94.iptvburo.desktop.user
 
+import com.lucasserafin94.iptvburo.desktop.getLongText
+import com.lucasserafin94.iptvburo.desktop.putLongText
+import com.lucasserafin94.iptvburo.desktop.removeLongText
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.prefs.Preferences
@@ -26,7 +29,7 @@ class MusicPlayCountStore(
      * count must cost the user their ordering, never their access to the library.
      */
     fun countsFor(profileId: String?): Map<String, Int> {
-        val raw = profileId?.let { preferences.get(countsKey(it), "") }.orEmpty()
+        val raw = profileId?.let { preferences.getLongText(countsKey(it), "") }.orEmpty()
         if (raw.isBlank()) return emptyMap()
         return raw.split(';')
             .mapNotNull { entry ->
@@ -63,14 +66,14 @@ class MusicPlayCountStore(
                     .take(MAX_TRACKED)
                     .associate { it.key to it.value }
             }
-        preferences.put(
+        preferences.putLongText(
             countsKey(profileId),
             trimmed.entries.joinToString(";") { (id, count) -> "${encode(id)}:$count" },
         )
         return trimmed
     }
 
-    fun clear(profileId: String) = preferences.remove(countsKey(profileId))
+    fun clear(profileId: String) = preferences.removeLongText(countsKey(profileId))
 
     private fun countsKey(profileId: String): String = "plays.$profileId"
 

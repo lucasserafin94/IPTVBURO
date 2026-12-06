@@ -125,11 +125,15 @@ interface CatalogueRepository {
     fun search(
         query: String,
         limit: Int = CATALOGUE_SEARCH_LIMIT,
+        kidsMode: Boolean = false,
+        lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>> = emptyMap(),
     ): List<XtreamCatalogItem>
 
     fun findByTitles(
         normalisedTitles: Set<String>,
         limit: Int,
+        kidsMode: Boolean = false,
+        lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>> = emptyMap(),
     ): List<XtreamCatalogItem>
 
     fun releasesForYear(

@@ -3,6 +3,8 @@ package com.lucasserafin94.iptvburo.desktop.user
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import java.util.UUID
+import com.lucasserafin94.iptvburo.desktop.getLongText
+import com.lucasserafin94.iptvburo.desktop.putLongText
 import com.lucasserafin94.iptvburo.domain.model.AudioOutputMode
 import com.lucasserafin94.iptvburo.domain.model.CacheBudget
 import com.lucasserafin94.iptvburo.domain.model.ReminderPolicy
@@ -541,7 +543,7 @@ class DesktopUserStore(
         // rather than at each caller so every screen and every filter sees the same lock: one that
         // is off until Settings is opened protects only the households that did not need it.
         val raw =
-            profileId?.let { preferences.get(parentalKey(it), null) }
+            profileId?.let { preferences.getLongText(parentalKey(it), null) }
                 ?: return defaultParentalLock()
         val parts = raw.split('|')
         return StoredParentalLock(
@@ -568,7 +570,7 @@ class DesktopUserStore(
     ) {
         // Category ids come from the provider and can contain anything, so they are encoded — an
         // id with a comma in it would otherwise split into two and lock the wrong thing.
-        preferences.put(
+        preferences.putLongText(
             parentalKey(profileId),
             listOf(
                 lock.salt.orEmpty(),
@@ -590,7 +592,7 @@ class DesktopUserStore(
      */
     fun hiddenCategories(profileId: String?): Set<String> =
         profileId
-            ?.let { preferences.get(hiddenKey(it), "") }
+            ?.let { preferences.getLongText(hiddenKey(it), "") }
             ?.split(',')
             ?.filter(String::isNotBlank)
             // Encoded on write because a provider's category id can contain anything, including
@@ -602,7 +604,7 @@ class DesktopUserStore(
     fun setHiddenCategories(
         profileId: String,
         ids: Set<String>,
-    ) = preferences.put(hiddenKey(profileId), ids.sorted().joinToString(",", transform = ::encode))
+    ) = preferences.putLongText(hiddenKey(profileId), ids.sorted().joinToString(",", transform = ::encode))
 
     private fun hiddenKey(profileId: String): String = "hidden-categories.$profileId"
 
@@ -801,20 +803,20 @@ class DesktopUserStore(
 
     fun favoritesForProfile(profileId: String?): Set<String> =
         profileId
-            ?.let { preferences.get(favoritesKey(it), "") }
+            ?.let { preferences.getLongText(favoritesKey(it), "") }
             ?.split(',')
             ?.filter(String::isNotBlank)
             ?.toSet()
             .orEmpty()
 
     fun setFavorites(profileId: String, keys: Set<String>) =
-        preferences.put(favoritesKey(profileId), keys.sorted().joinToString(","))
+        preferences.putLongText(favoritesKey(profileId), keys.sorted().joinToString(","))
 
     private fun migrateLegacyFavorites(firstProfileId: String) {
         val legacy = preferences.get(KEY_LEGACY_FAVORITES, "")
         if (legacy.isBlank()) return
         val destination = favoritesKey(firstProfileId)
-        if (preferences.get(destination, "").isBlank()) preferences.put(destination, legacy)
+        if (preferences.getLongText(destination, "").isNullOrBlank()) preferences.put(destination, legacy)
         preferences.remove(KEY_LEGACY_FAVORITES)
     }
 
@@ -891,14 +893,14 @@ class DesktopUserStore(
      */
     fun remindersForProfile(profileId: String?): List<StoredReminder> =
         profileId
-            ?.let { preferences.get(remindersKey(it), "") }
+            ?.let { preferences.getLongText(remindersKey(it), "") }
             ?.split(RECORD_SEPARATOR)
             ?.filter(String::isNotBlank)
             ?.mapNotNull(::decodeReminder)
             .orEmpty()
 
     fun setReminders(profileId: String, reminders: List<StoredReminder>) =
-        preferences.put(
+        preferences.putLongText(
             remindersKey(profileId),
             reminders
                 .sortedBy { reminder -> reminder.identityKey }
@@ -956,14 +958,14 @@ class DesktopUserStore(
      */
     fun notificationsForProfile(profileId: String?): List<StoredNotification> =
         profileId
-            ?.let { preferences.get(notificationsKey(it), "") }
+            ?.let { preferences.getLongText(notificationsKey(it), "") }
             ?.split(RECORD_SEPARATOR)
             ?.filter(String::isNotBlank)
             ?.mapNotNull(::decodeNotification)
             .orEmpty()
 
     fun setNotifications(profileId: String, notifications: List<StoredNotification>) =
-        preferences.put(
+        preferences.putLongText(
             notificationsKey(profileId),
             notifications.joinToString(RECORD_SEPARATOR.toString(), transform = ::encodeNotification),
         )
@@ -1006,7 +1008,7 @@ class DesktopUserStore(
      */
     fun seriesWatermarks(profileId: String?): Map<String, SeriesWatermark> =
         profileId
-            ?.let { preferences.get(watermarksKey(it), "") }
+            ?.let { preferences.getLongText(watermarksKey(it), "") }
             ?.split(RECORD_SEPARATOR)
             ?.filter(String::isNotBlank)
             ?.mapNotNull(::decodeWatermark)
@@ -1014,7 +1016,7 @@ class DesktopUserStore(
             .orEmpty()
 
     fun setSeriesWatermarks(profileId: String, marks: Collection<SeriesWatermark>) =
-        preferences.put(
+        preferences.putLongText(
             watermarksKey(profileId),
             marks.joinToString(RECORD_SEPARATOR.toString()) { mark ->
                 listOf(
@@ -1050,7 +1052,7 @@ class DesktopUserStore(
      */
     fun discoverySeen(profileId: String?): Set<String> =
         profileId
-            ?.let { preferences.get(discoverySeenKey(it), "") }
+            ?.let { preferences.getLongText(discoverySeenKey(it), "") }
             ?.split(RECORD_SEPARATOR)
             ?.filter(String::isNotBlank)
             ?.mapNotNull { stored -> runCatching { decode(stored) }.getOrNull() }
@@ -1058,11 +1060,10 @@ class DesktopUserStore(
             .orEmpty()
 
     fun setDiscoverySeen(profileId: String, ids: Collection<String>) =
-        preferences.put(
+        preferences.putLongText(
             discoverySeenKey(profileId),
-            // Bounded, and the newest kept: preferences cap a value at 8 KB, and a viewer who has
-            // swiped through thousands would otherwise silently lose the whole list to a failed
-            // write. The oldest decisions are the ones least likely to be offered again anyway.
+            // Bounded, and the newest kept: the list is rewritten on every swipe, and the oldest
+            // decisions are the ones least likely to be offered again anyway.
             ids.toList()
                 .takeLast(MAX_DISCOVERY_SEEN)
                 .joinToString(RECORD_SEPARATOR.toString(), transform = ::encode),
@@ -1167,7 +1168,7 @@ class DesktopUserStore(
         const val KEY_CAST_PAIRING_CODE = "cast-pairing-code"
         const val KEY_CACHE_BUDGET_GB = "cache-budget-gb"
 
-        /** Room for a long history of swipes without risking the 8 KB ceiling on one value. */
+        /** Room for a long history of swipes without rewriting an ever-growing list on each one. */
         const val MAX_DISCOVERY_SEEN = 400
         const val KEY_WINDOW_GEOMETRY = "window-geometry"
         const val KEY_BACKDROP_POSTERS = "backdrop-posters"

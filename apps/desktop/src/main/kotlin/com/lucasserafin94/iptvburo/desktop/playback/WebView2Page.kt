@@ -25,6 +25,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import javax.swing.JPanel
 import javax.swing.SwingUtilities
+import javax.swing.Timer
 
 /**
  * A web service's page inside the app on Windows, through Microsoft Edge WebView2.
@@ -45,13 +46,27 @@ internal class WebView2Page(
     private val brand: WebServiceBrand,
     private val profileId: String,
 ) {
-    private val dataFolder: Path = dataFolderFor(profileId, brand.id)
+    private val baseFolder: Path = dataFolderFor(profileId, brand.id)
     private var view: WebViewComponent? = null
-    private val signIn = SignInWatcher()
+    private var panel: JPanel? = null
+    private var signIn = SignInWatcher()
+
+    /** From the click on sign out until the signed-in page is gone. Its navigations mean nothing. */
+    @Volatile
+    private var signingOut = false
 
     /** The panel showing the service, or null when WebView2 could not be created. */
-    fun createComponent(): JPanel? =
+    fun createComponent(): JPanel? {
+        val page = createView() ?: return null
+        return JPanel(BorderLayout()).apply {
+            background = Color.BLACK
+            add(page, BorderLayout.CENTER)
+        }.also { created -> panel = created }
+    }
+
+    private fun createView(): WebViewComponent? =
         runCatching {
+            val dataFolder = WebProfileFolders.current(baseFolder)
             Files.createDirectories(dataFolder)
             // Read by the engine when this view is created, so it is set immediately before — the
             // view of another profile created a moment ago keeps the folder it was created with.
@@ -63,7 +78,7 @@ internal class WebView2Page(
                     when (val decision = WebServicePolicy.navigation(brand, event.url().orEmpty())) {
                         WebNavigation.StayInside -> {
                             // Home shows the service's tile once this profile is signed in to it.
-                            if (signIn.observe(event.url().orEmpty())) {
+                            if (!signingOut && signIn.observe(event.url().orEmpty())) {
                                 WebServiceSignIns.report(profileId, brand.id, signedIn = true)
                             }
                             true
@@ -94,26 +109,55 @@ internal class WebView2Page(
             created.setPermissionHandler(WebViewPermissionHandler { request: WebViewPermissionRequest -> request.deny() })
             created.setUrl(brand.homeUrl)
             view = created
-            JPanel(BorderLayout()).apply {
-                background = Color.BLACK
-                add(created, BorderLayout.CENTER)
-            }
+            created
         }.getOrElse { error ->
             // The type only: the message is not ours to predict, and this is a page with a session.
             println("[web-service] WebView2 could not open the page: ${error::class.simpleName}")
             null
         }
 
-    /** Signs out through the service's own sign-out page, which clears its session for this profile. */
+    /**
+     * Signs out: asks the service to end its session, then forgets everything kept on this machine.
+     *
+     * The service's own sign-out page alone was not enough. Offline, or where the service does not
+     * answer that address, the page stayed signed in while Home said otherwise.
+     */
     fun signOut() {
+        if (signingOut) return
+        signingOut = true
+        // First, and on its own: whatever happens after this, the folder is not opened again.
+        WebProfileFolders.forget(baseFolder)
         WebServiceSignIns.report(profileId, brand.id, signedIn = false)
-        val signOut = runCatching { URI(brand.homeUrl).resolve(SIGN_OUT_PATH).toString() }.getOrNull() ?: return
-        view?.setUrl(signOut)
+        runCatching { URI(brand.homeUrl).resolve(SIGN_OUT_PATH).toString() }.getOrNull()?.let { view?.setUrl(it) }
+        Timer(SIGN_OUT_GRACE_MILLIS) { reopenSignedOut() }.apply {
+            isRepeats = false
+            start()
+        }
+    }
+
+    /** Replaces the signed-in page with a new one that has a data folder of its own. */
+    private fun reopenSignedOut() {
+        // Closed while waiting: dispose has already done the rest.
+        val host = panel ?: return
+        closeView()
+        host.removeAll()
+        signIn = SignInWatcher()
+        signingOut = false
+        createView()?.let { page -> host.add(page, BorderLayout.CENTER) }
+        WebProfileFolders.deleteForgottenSoon(baseFolder.parent)
+        host.revalidate()
+        host.repaint()
+    }
+
+    private fun closeView() {
+        view?.let { live -> runCatching { live.dispose() } }
+        view = null
     }
 
     fun dispose() {
-        view?.let { live -> runCatching { live.dispose() } }
-        view = null
+        panel = null
+        closeView()
+        if (signingOut) WebProfileFolders.deleteForgottenSoon(baseFolder.parent)
     }
 
     private fun openOutside(url: String) {
@@ -131,6 +175,9 @@ internal class WebView2Page(
 
         private const val USER_DATA_FOLDER_VARIABLE = "WEBVIEW2_USER_DATA_FOLDER"
         private const val SIGN_OUT_PATH = "/logout"
+
+        /** Long enough for the sign-out request to leave; nothing here depends on its answer. */
+        private const val SIGN_OUT_GRACE_MILLIS = 1_500
 
         /** The WebView2 runtime's id, under which its installer registers its version. */
         private const val RUNTIME_CLIENT_KEY = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -175,7 +222,7 @@ internal class WebView2Page(
             serviceId: String,
         ): Path {
             val safe = { value: String -> value.replace(Regex("[^A-Za-z0-9-]"), "_").take(64) }
-            return DesktopStorage.localData().resolve("webview2-profiles").resolve("${safe(profileId)}-${safe(serviceId)}")
+            return DesktopStorage.localData().resolve(WebProfileFolders.WEBVIEW2_ROOT).resolve("${safe(profileId)}-${safe(serviceId)}")
         }
     }
 }

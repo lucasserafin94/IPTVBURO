@@ -46,7 +46,7 @@ class ActorLibraryMatchTest {
             "The catalogue is in memory, so this is a set lookup rather than a request per row.",
         )
         assertTrue(
-            state.contains("xtreamRepository.findByTitles(creditNames, MAX_FILMOGRAPHY_ITEMS)"),
+            state.contains("xtreamRepository.findByTitles(creditNames, MAX_FILMOGRAPHY_ITEMS, kidsMode, lockedByType)"),
             "The person page should ask which of the credits it owns.",
         )
     }

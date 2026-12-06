@@ -22,7 +22,6 @@ class ProtocolSwitchingTest {
     private val main = read("src/main/kotlin/com/lucasserafin94/iptvburo/desktop/Main.kt")
     private val dialog =
         read("src/main/kotlin/com/lucasserafin94/iptvburo/desktop/app/XtreamLoginDialog.kt")
-    private val app = read("src/main/kotlin/com/lucasserafin94/iptvburo/desktop/app/DesktopApp.kt")
     private val state = read("src/main/kotlin/com/lucasserafin94/iptvburo/desktop/DesktopAppState.kt")
 
     @Test
@@ -40,12 +39,10 @@ class ProtocolSwitchingTest {
     fun `the form can say which protocol this subscription is`() {
         // A portal is a different protocol, not a different server: the address alone does not
         // say which, so it has to be chosen rather than detected.
-        assertTrue(dialog.contains("onProtocolChosen"), "the form reports the choice")
+        // Sent with the credentials, so it is stored with them; what the app then does with it is
+        // covered by ProfileListTest.
+        assertTrue(dialog.contains("form.consume(portal)"), "the form reports the choice")
         assertTrue(dialog.contains("Portal Stalker/Ministra (MAC)"), "and offers it")
-        assertTrue(
-            app.contains("onProtocolChosen = appState::useStalkerForNextConnection"),
-            "and it reaches the repository, or the choice changes nothing",
-        )
     }
 
     @Test

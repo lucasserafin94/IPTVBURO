@@ -29,13 +29,14 @@ class RememberedXtreamStore internal constructor(
         server: CharArray,
         username: CharArray,
         password: CharArray,
+        stalkerPortal: Boolean = false,
     ) {
         if (!LocalSecretProtector.isAvailable) return
         require(server.size in 1..MAX_SERVER_CHARS)
         require(username.size in 1..MAX_CREDENTIAL_CHARS)
         require(password.size in 1..MAX_CREDENTIAL_CHARS)
 
-        val plaintext = encode(server, username, password)
+        val plaintext = encode(server, username, password, stalkerPortal)
         var protected = ByteArray(0)
         try {
             protected = LocalSecretProtector.protect(plaintext)
@@ -116,10 +117,11 @@ class RememberedXtreamStore internal constructor(
         server: CharArray,
         username: CharArray,
         password: CharArray,
+        stalkerPortal: Boolean,
     ): ByteArray =
         ByteArrayOutputStream().use { bytes ->
             DataOutputStream(bytes).use { output ->
-                output.writeInt(FORMAT_VERSION)
+                output.writeInt(if (stalkerPortal) PORTAL_FORMAT_VERSION else FORMAT_VERSION)
                 output.writeUTF(server.concatToString())
                 output.writeUTF(username.concatToString())
                 output.writeUTF(password.concatToString())
@@ -129,7 +131,8 @@ class RememberedXtreamStore internal constructor(
 
     private fun decode(plaintext: ByteArray): XtreamLoginInput =
         DataInputStream(ByteArrayInputStream(plaintext)).use { input ->
-            require(input.readInt() == FORMAT_VERSION)
+            val version = input.readInt()
+            require(version == FORMAT_VERSION || version == PORTAL_FORMAT_VERSION)
             val server = input.readUTF().toCharArray()
             val username = input.readUTF().toCharArray()
             val password = input.readUTF().toCharArray()
@@ -137,13 +140,21 @@ class RememberedXtreamStore internal constructor(
             require(username.size in 1..MAX_CREDENTIAL_CHARS)
             require(password.size in 1..MAX_CREDENTIAL_CHARS)
             require(input.available() == 0)
-            XtreamLoginInput(server, username, password)
+            XtreamLoginInput(server, username, password, stalkerPortal = version == PORTAL_FORMAT_VERSION)
         }
 
     override fun toString(): String = "RememberedXtreamStore(<redacted>)"
 
     private companion object {
         const val FORMAT_VERSION = 1
+
+        /**
+         * The same fields, for a Stalker portal.
+         *
+         * A version of its own rather than a flag added to every file: an Xtream list is written
+         * byte for byte as before, so an older build still reads it instead of erasing it.
+         */
+        const val PORTAL_FORMAT_VERSION = 2
         const val MAX_SERVER_CHARS = 2_048
         const val MAX_CREDENTIAL_CHARS = 512
         const val MAX_PROTECTED_BYTES = 32 * 1_024
@@ -154,11 +165,7 @@ class RememberedXtreamStore internal constructor(
         }
 
         fun legacyDefaultFile(): Path {
-            val localAppData = System.getenv("LOCALAPPDATA")?.takeIf(String::isNotBlank)
-            val root =
-                localAppData?.let(Path::of)
-                    ?: Path.of(System.getProperty("user.home"), "AppData", "Local")
-            return root.resolve("IPTVBURO").resolve("remembered-source.dpapi")
+            return com.lucasserafin94.iptvburo.desktop.DesktopStorage.legacyLocalData().resolve("remembered-source.dpapi")
         }
     }
 }

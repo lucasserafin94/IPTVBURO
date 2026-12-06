@@ -127,12 +127,16 @@ class MergedCatalogueRepositoryTest {
         override fun search(
             query: String,
             limit: Int,
+            kidsMode: Boolean,
+            lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>>,
         ): List<XtreamCatalogItem> =
             items.filter { it.name.contains(query, ignoreCase = true) }.take(limit)
 
         override fun findByTitles(
             normalisedTitles: Set<String>,
             limit: Int,
+            kidsMode: Boolean,
+            lockedCategoryIdsByContentType: Map<XtreamContentType, Set<String>>,
         ) = emptyList<XtreamCatalogItem>()
 
         override fun releasesForYear(

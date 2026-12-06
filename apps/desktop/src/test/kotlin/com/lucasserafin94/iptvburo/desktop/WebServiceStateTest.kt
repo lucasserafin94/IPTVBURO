@@ -10,6 +10,7 @@ import com.lucasserafin94.iptvburo.desktop.user.DesktopUserStore
 import com.lucasserafin94.iptvburo.domain.model.WebServices
 import com.lucasserafin94.iptvburo.xtream.XtreamClient
 import java.nio.file.Files
+import java.nio.file.Path
 import java.util.UUID
 import java.util.prefs.Preferences
 import kotlin.io.path.ExperimentalPathApi
@@ -179,6 +180,49 @@ class WebServiceStateTest {
             )
         }
 
+    @Test
+    fun `deleting a profile forgets its sign-ins and nobody else's`() =
+        withState { state, store ->
+            store.setWebServiceEnabled(SECOND_ADULT.id, WebServices.GODORAMA.id, true)
+            val deleted = signIn(SECOND_ADULT)
+            val kept = signIn(ADULT)
+
+            state.deleteProfile(SECOND_ADULT.id)
+
+            deleted.forEach(::assertForgotten)
+            assertTrue(store.webServiceIds(SECOND_ADULT.id).isEmpty())
+            kept.forEach { folder -> assertTrue(Files.exists(folder.resolve("Cookies")), "another profile was signed out") }
+        }
+
+    @Test
+    fun `resetting the app forgets every sign-in`() =
+        withState { state, _ ->
+            val folders = signIn(ADULT) + signIn(SECOND_ADULT)
+
+            state.resetEverything()
+
+            folders.forEach(::assertForgotten)
+        }
+
+    /** The folders a signed-in profile has, under the test storage root. */
+    private fun signIn(profile: DesktopProfile): List<Path> {
+        val local = DesktopStorage.localData()
+        check(local.startsWith(Path.of(System.getProperty("java.io.tmpdir")))) { "not the test storage" }
+        return WebServices.all.flatMap { brand ->
+            listOf("webview2-profiles", "web-profiles").map { root -> local.resolve(root).resolve("${profile.id}-${brand.id}") }
+        }.onEach { folder ->
+            Files.createDirectories(folder)
+            Files.writeString(folder.resolve("Cookies"), "session")
+        }
+    }
+
+    /** The deletion runs in the background; what matters is that it finishes. */
+    private fun assertForgotten(folder: Path) {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (Files.exists(folder) && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        assertFalse(Files.exists(folder), "still signed in: ${folder.fileName}")
+    }
+
     private fun withState(block: (DesktopAppState, DesktopUserStore) -> Unit) {
         val node = Preferences.userRoot().node("com/lucasserafin94/iptvburo/test-${UUID.randomUUID()}")
         val temporary = Files.createTempDirectory("iptvburo-web-services")
@@ -200,7 +244,8 @@ class WebServiceStateTest {
         } finally {
             state.dispose()
             repository.clear()
-            node.removeNode()
+            // By path: resetting the app removes the node and makes a new one there.
+            Preferences.userRoot().node(node.absolutePath()).removeNode()
             @OptIn(ExperimentalPathApi::class)
             temporary.deleteRecursively()
         }
