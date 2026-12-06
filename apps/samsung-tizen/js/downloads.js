@@ -126,6 +126,23 @@ var BuroDownloads = (function () {
 
     function entryFor(id) { return byId[id] || null; }
 
+    /* Uma lista M3U que trocou os ids dos títulos (ver BuroM3u.movedItems): o
+       download continua sendo do mesmo filme. O arquivo no disco não muda de nome. */
+    function carryIdentities(moved) {
+        var changed = false;
+        Object.keys(moved).forEach(function (oldId) {
+            var previous = moved[oldId].previous;
+            var identity = BuroDomain.contentIdentity(moved[oldId].item);
+            var entry = entryFor(BuroDomain.contentIdentity(previous));
+            if (!entry || entry.name !== previous.name || byId[identity]) { return; }
+            delete byId[entry.id];
+            entry.id = identity;
+            byId[identity] = entry;
+            changed = true;
+        });
+        if (changed) { notify(); }
+    }
+
     function safeSnapshotEntry(value) {
         var stateValues = {
             QUEUED: true, DOWNLOADING: true, PAUSED: true, STORAGE_MISSING: true,
@@ -602,6 +619,7 @@ var BuroDownloads = (function () {
         enabled: enabled,
         downloadable: function (contentType) { return Boolean(DOWNLOADABLE[contentType]); },
         safeFileName: safeFileName,
+        carryIdentities: carryIdentities,
         restore: restore,
         stateFor: stateFor,
         bulkCandidates: bulkCandidates,

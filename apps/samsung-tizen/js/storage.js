@@ -834,7 +834,10 @@ var BuroStorage = (function () {
         }, failure);
     }
 
-    function replaceSourceCatalogue(source, categories, items, replaceAllItems, success, failure) {
+    /* `findMoved`, opcional, recebe as linhas gravadas e diz quais delas só
+       trocaram de id (ver BuroM3u.movedItems): essas levam consigo a data de
+       inclusão e o que o usuário marcou, na mesma transação. */
+    function replaceSourceCatalogue(source, categories, items, replaceAllItems, success, failure, findMoved) {
         var sourceId = source && source.id;
         var categoryRows = Array.isArray(categories) ? categories : [];
         var itemRows = Array.isArray(items) ? items : [];
@@ -861,6 +864,8 @@ var BuroStorage = (function () {
         open(function (database) {
             var transaction;
             var removedItemIds = {};
+            var previousRows = [];
+            var moved = {};
             var failed = false;
             function fail(error) {
                 if (!failed) { failed = true; failure(error || new Error('DATABASE_REQUEST_FAILED')); }
@@ -875,11 +880,38 @@ var BuroStorage = (function () {
                 };
                 request.onerror = function () { fail(request.error); };
             }
+            function carryReferences(storeName, next) {
+                var store = transaction.objectStore(storeName);
+                var request;
+                if (!Object.keys(moved).length) { next(); return; }
+                request = store.getAll();
+                request.onsuccess = function () {
+                    var carried = BuroDomain.carryReferences(storeName, request.result, moved);
+                    carried.removedIds.forEach(function (id) { store.delete(id); });
+                    carried.rows.forEach(function (row) { store.put(row); });
+                    next();
+                };
+                request.onerror = function () { fail(request.error); };
+            }
             function writeSnapshot() {
+                if (findMoved) {
+                    moved = findMoved(previousRows);
+                    Object.keys(moved).forEach(function (id) {
+                        var addedAt = Number(moved[id].previous.addedAt);
+                        if (addedAt > 0) { moved[id].item.addedAt = addedAt; }
+                    });
+                }
+                previousRows = null;
                 categoryRows.forEach(function (row) { transaction.objectStore('categories').put(row); });
                 putRowsInTransaction(transaction.objectStore('items'), itemRows, searchableItem, function () {
-                    removeReferences('favorites', function () {
-                        removeReferences('progress', function () {});
+                    carryReferences('reminders', function () {
+                        carryReferences('favorites', function () {
+                            removeReferences('favorites', function () {
+                                carryReferences('progress', function () {
+                                    removeReferences('progress', function () {});
+                                });
+                            });
+                        });
                     });
                 });
             }
@@ -891,6 +923,13 @@ var BuroStorage = (function () {
                     var removed;
                     if (!cursor) { writeSnapshot(); return; }
                     row = cursor.value;
+                    if (findMoved) {
+                        previousRows.push({
+                            id: row.id, name: row.name, categoryId: row.categoryId, contentType: row.contentType,
+                            providerItemId: row.providerItemId, locator: row.locator,
+                            sortOrder: row.sortOrder, addedAt: row.addedAt
+                        });
+                    }
                     if (nextItemsById[row.id] && Number(row.addedAt) > 0) {
                         nextItemsById[row.id].addedAt = Number(row.addedAt);
                     }
@@ -904,9 +943,9 @@ var BuroStorage = (function () {
                 request.onerror = function () { fail(request.error); };
             }
             try {
-                transaction = database.transaction(['sources', 'categories', 'items', 'favorites', 'progress'], 'readwrite');
+                transaction = database.transaction(['sources', 'categories', 'items', 'favorites', 'progress', 'reminders'], 'readwrite');
                 transaction.oncomplete = function () {
-                    if (!failed) { success({ removedItemIds: Object.keys(removedItemIds) }); }
+                    if (!failed) { success({ removedItemIds: Object.keys(removedItemIds), moved: moved }); }
                 };
                 transaction.onerror = function () { fail(transaction.error); };
                 transaction.onabort = function () { fail(transaction.error); };

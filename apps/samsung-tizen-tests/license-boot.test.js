@@ -42,8 +42,9 @@ function scriptFiles() {
     return files;
 }
 
-/* `answer` decide o que a rede responde; devolve as rotas chamadas. */
-function bootWith(answer) {
+/* `answer` decide o que a rede responde; devolve as rotas chamadas. Com
+   `transport`, quem responde é um XMLHttpRequest, por baixo de BuroNetwork. */
+function bootWith(answer, transport) {
     return new Promise(function (resolve) {
         var html = fs.readFileSync(path.join(APP_DIR, 'index.html'), 'utf8');
         var dom = new JSDOM(html, {
@@ -85,11 +86,33 @@ function bootWith(answer) {
 
         var routes = [];
         var bodies = [];
-        window.BuroNetwork.json = function (options, success, failure) {
-            routes.push(String(options.url).replace(/^https:\/\/[^/]+/, ''));
-            try { bodies.push(JSON.parse(options.body)); } catch (notJson) { bodies.push(null); }
-            answer(options, success, failure);
-        };
+        function record(url, body) {
+            routes.push(String(url).replace(/^https:\/\/[^/]+/, ''));
+            try { bodies.push(JSON.parse(body)); } catch (notJson) { bodies.push(null); }
+        }
+        if (transport) {
+            window.XMLHttpRequest = function () { this.readyState = 0; this.status = 0; this.responseURL = ''; };
+            window.XMLHttpRequest.prototype = {
+                open: function (method, url) { this.url = url; },
+                setRequestHeader: function () {},
+                abort: function () {},
+                send: function (body) {
+                    var self = this;
+                    record(self.url, body);
+                    setTimeout(function () {
+                        self.readyState = 4;
+                        self.status = transport.status;
+                        self.responseText = transport.body;
+                        self.onreadystatechange();
+                    }, 0);
+                }
+            };
+        } else {
+            window.BuroNetwork.json = function (options, success, failure) {
+                record(options.url, options.body);
+                answer(options, success, failure);
+            };
+        }
 
         window.BuroApp.init();
         setTimeout(function () {
@@ -136,6 +159,15 @@ async function run() {
     check('nenhuma chave privada acompanha o registro',
         JSON.stringify(registration).indexOf('privateKey') === -1);
     fresh.window.close();
+
+    /* O 404 do servidor traz um corpo JSON. A camada de rede já o entregou como
+       sucesso uma vez, e nenhuma TV nova se registrava mais. */
+    process.stdout.write('TV nunca registrada, com a resposta real do servidor\n');
+    var overHttp = await bootWith(null, { status: 404, body: '{"error":"not_registered"}' });
+    check('o 404 atravessa a camada de rede e a TV se registra',
+        overHttp.routes.filter(function (route) { return route === '/v1/register'; }).length === 1,
+        overHttp.routes.join(' -> '));
+    overHttp.window.close();
 
     process.stdout.write('Servidor inacessível\n');
     var offline = await bootWith(refuseWith(0, 'NETWORK_ERROR'));

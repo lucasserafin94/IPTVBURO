@@ -295,6 +295,22 @@ function run() {
         window.BuroDownloads.list()[0].remainingSeconds === null &&
         window.localStorage.getItem('iptvburo.downloads.v1').indexOf('rateSampleAt') === -1);
 
+    result = window.BuroDownloads.list()[0];
+    window.BuroDownloads.carryIdentities({ 'item-antigo': {
+        previous: { contentType: 'MOVIE', providerItemId: result.id.split(':')[1], name: 'Outro filme' },
+        item: { contentType: 'MOVIE', providerItemId: 'm3u-outro', name: 'Outro filme' }
+    } });
+    check('download de outra lista com a mesma posição não troca de dono',
+        window.BuroDownloads.list()[0].id === result.id);
+    window.BuroDownloads.carryIdentities({ 'item-antigo': {
+        previous: { contentType: 'MOVIE', providerItemId: result.id.split(':')[1], name: result.name },
+        item: { contentType: 'MOVIE', providerItemId: 'm3u-novo', name: result.name }
+    } });
+    check('download acompanha o título que trocou de id, com o mesmo arquivo',
+        window.BuroDownloads.stateFor({ contentType: 'MOVIE', providerItemId: 'm3u-novo' }) === 'PAUSED' &&
+        window.BuroDownloads.list()[0].fileName === result.fileName &&
+        window.localStorage.getItem('iptvburo.downloads.v1').indexOf('movie:m3u-novo') >= 0);
+
     window = makeWindow({
         downloadSnapshot: restoreSeed,
         downloadStates: { 41: 'COMPLETED' },

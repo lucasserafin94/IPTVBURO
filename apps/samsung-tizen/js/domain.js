@@ -615,6 +615,64 @@ var BuroDomain = (function () {
     }
 
     /*
+      Leva favoritos, progresso ou lembretes para os ids novos dos seus títulos.
+
+      `moved` é { idAntigo: { previous: linha, item: itemNovo } }, como
+      BuroM3u.movedItems devolve. A chave da linha é refeita junto: é por ela que
+      marcar, desmarcar e salvar progresso reencontram o registro. Se dois
+      registros acabam no mesmo título, fica o mais recente.
+
+      O lembrete guarda identidade e não id, e a identidade antiga era só uma
+      posição — outra fonte pode ter a mesma. Por isso o título também confere.
+    */
+    function carryReferences(storeName, rows, moved) {
+        var reminderTargets = {};
+        var kept = {};
+        var order = [];
+        var dropped = {};
+        var written;
+
+        function carried(row) {
+            var target;
+            var next = {};
+            Object.keys(row).forEach(function (key) { next[key] = row[key]; });
+            if (storeName === 'reminders') {
+                target = reminderTargets[row.identity + '\n' + row.title];
+                if (!target) { return row; }
+                next.identity = contentIdentity(target);
+                next.title = target.name.substring(0, 200);
+                next.id = row.profileId + ':' + next.identity;
+                return next;
+            }
+            target = Object.prototype.hasOwnProperty.call(moved, row.itemId) ? moved[row.itemId].item : null;
+            if (!target) { return row; }
+            next.itemId = target.id;
+            next.id = id(storeName === 'favorites' ? 'favorite' : 'progress', row.profileId + ':' + target.id);
+            return next;
+        }
+        function changedAt(row) { return Number(row.updatedAt || row.createdAt) || 0; }
+
+        if (storeName === 'reminders') {
+            Object.keys(moved).forEach(function (oldId) {
+                var previous = moved[oldId].previous;
+                if (contentIdentity(previous) === contentIdentity(moved[oldId].item)) { return; }
+                reminderTargets[contentIdentity(previous) + '\n' + previous.name.substring(0, 200)] = moved[oldId].item;
+            });
+        }
+        (rows || []).forEach(function (row) {
+            var next = carried(row);
+            if (next !== row) { dropped[row.id] = true; }
+            if (!kept[next.id]) { order.push(next.id); }
+            if (!kept[next.id] || changedAt(next) > changedAt(kept[next.id])) { kept[next.id] = next; }
+        });
+        written = order.map(function (key) { return kept[key]; });
+        return {
+            rows: written,
+            removedIds: Object.keys(dropped).filter(function (key) { return !kept[key]; })
+        };
+    }
+
+    /*
       O mesmo baralho finito de DiscoveryDeck.kt.
 
       O domínio decide quais títulos entram e em que ordem; a tela decide como
@@ -883,6 +941,7 @@ var BuroDomain = (function () {
         safeId: safeId,
         sanitizeYouTubeReference: sanitizeYouTubeReference,
         contentIdentity: contentIdentity,
+        carryReferences: carryReferences,
         hasHighRiskVideoTag: hasHighRiskVideoTag,
         compatibilityTitlePrefix: compatibilityTitlePrefix,
         createProfile: createProfile,

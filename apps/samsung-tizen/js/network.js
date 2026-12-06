@@ -48,6 +48,9 @@ var BuroNetwork = (function () {
             xhr.onreadystatechange = function () {
                 var text;
                 if (xhr.readyState !== 4 || completed) { return; }
+                // Status 0 is not an answer: the connection failed, timed out or was aborted, and
+                // the handler that says which one runs right after this event.
+                if (!xhr.status) { return; }
                 // XMLHttpRequest has no equivalent of OkHttp's followRedirects(false): the platform
                 // follows a 3xx on its own before this handler ever runs. A compromised or hostile
                 // Xtream server can therefore redirect an authenticated call anywhere it likes with
@@ -63,6 +66,10 @@ var BuroNetwork = (function () {
                 // the customer's Xtream username and password in the URL itself — ask for this.
                 if (options.pinHost && !sameHost(options.url, xhr.responseURL)) {
                     fail('UNEXPECTED_REDIRECT', xhr.status);
+                    return;
+                }
+                if (xhr.status < 200 || xhr.status >= 300) {
+                    fail(xhr.status === 401 || xhr.status === 403 ? 'AUTH_REJECTED' : 'HTTP_ERROR', xhr.status);
                     return;
                 }
                 text = xhr.responseText || '';
@@ -84,10 +91,10 @@ var BuroNetwork = (function () {
     }
 
     function json(options, success, failure) {
-        return request(options, function (text) {
+        return request(options, function (text, status) {
             var value;
             try { value = JSON.parse(text); } catch (error) {
-                failure({ code: 'MALFORMED_JSON', status: 0, message: 'MALFORMED_JSON' });
+                failure({ code: 'MALFORMED_JSON', status: status, message: 'MALFORMED_JSON' });
                 return;
             }
             success(value);

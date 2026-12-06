@@ -288,7 +288,7 @@ var BuroApp = (function () {
         { tag: 'it', name: 'Italiano' },
         { tag: 'es', name: 'Español' }
     ];
-    var APP_VERSION_FALLBACK = '4.4.1';
+    var APP_VERSION_FALLBACK = '4.5.0';
 
     /*
       Quanto tempo o teste fica visivel mesmo quando acaba antes.
@@ -561,8 +561,16 @@ var BuroApp = (function () {
     }
 
     function rememberM3uArtwork(entries) {
+        var known = {};
+        var legacy;
+        state.items.forEach(function (row) { known[row.id] = true; });
+        /* Um catálogo gravado pela versão anterior mantém os ids dela até a
+           próxima atualização da fonte, e é por eles que os cards pedem a capa. */
+        legacy = (entries || []).some(function (entry) {
+            return entry.legacyId !== entry.item.id && known[entry.legacyId];
+        });
         (entries || []).forEach(function (entry) {
-            if (entry && entry.item) { rememberArtwork(entry.item.id, entry.artworkUrl); }
+            if (entry && entry.item) { rememberArtwork(legacy ? entry.legacyId : entry.item.id, entry.artworkUrl); }
         });
     }
 
@@ -11737,6 +11745,15 @@ var BuroApp = (function () {
                 forgetUrl(detailBackdropMemory, detailBackdropOrder, id);
                 delete seriesDetailsMemory[id];
             });
+            if (Object.keys(result.moved || {}).length) {
+                state.favorites = BuroDomain.carryReferences('favorites', state.favorites, result.moved).rows;
+                state.progress = BuroDomain.carryReferences('progress', state.progress, result.moved).rows;
+                state.reminders = BuroDomain.carryReferences('reminders', state.reminders, result.moved).rows;
+                BuroDownloads.carryIdentities(result.moved);
+                if (currentPlayback && result.moved[currentPlayback.itemId]) {
+                    currentPlayback.itemId = result.moved[currentPlayback.itemId].item.id;
+                }
+            }
             state.items.forEach(function (row) {
                 if (row.sourceId === updated.id && row.contentType === 'SERIES') { delete seriesDetailsMemory[row.id]; }
             });
@@ -11773,7 +11790,9 @@ var BuroApp = (function () {
             refreshDraft.refreshError = friendlyError(error);
             render();
             if (refreshDraft === topbarSourceRefresh) { showToast(refreshDraft.refreshError, true); }
-        });
+        }, replaceAllItems ? function (previousRows) {
+            return BuroM3u.movedItems(previousRows, parsedEntries || []);
+        } : null);
     }
 
     /*
@@ -13503,13 +13522,18 @@ var BuroApp = (function () {
         var index = Number(item && item.locator && item.locator.entryIndex);
         var identity = BuroDomain.contentIdentity(item);
         var candidate = isFinite(index) ? entries[index] : null;
-        if (candidate && BuroDomain.contentIdentity(candidate.item) === identity) { return candidate; }
+        var moved;
+        if (candidate && (candidate.legacyId === item.id ||
+                BuroDomain.contentIdentity(candidate.item) === identity)) { return candidate; }
         candidate = null;
         (entries || []).some(function (entry) {
             if (BuroDomain.contentIdentity(entry.item) === identity) { candidate = entry; return true; }
             return false;
         });
-        return candidate;
+        if (candidate) { return candidate; }
+        /* Uma linha gravada antes de a lista mudar, ou pela versão anterior. */
+        moved = BuroM3u.movedItems([item], entries || [])[item.id];
+        return moved ? entries[moved.item.locator.entryIndex] : null;
     }
 
     function resolveM3uItemUrl(source, item, success, failure, knownSecret) {

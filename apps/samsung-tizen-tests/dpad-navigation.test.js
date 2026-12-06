@@ -236,7 +236,9 @@ async function run() {
         JSON.stringify(window.BuroM3u.metadata(parsed)).indexOf('images.public.test') === -1);
     check('item M3U recebe ordem e data local para compor a Home sem mudar sua identidade',
         parsed.entries[0].item.sortOrder === 0 && Number(parsed.entries[0].item.addedAt) > 0 &&
-        window.BuroDomain.contentIdentity(parsed.entries[0].item) === 'live:0');
+        /* Gravada em favoritos, lembretes e downloads: mudar este valor exige
+           levar junto o que já foi gravado (ver m3u-identity.test.js). */
+        window.BuroDomain.contentIdentity(parsed.entries[0].item) === 'live:m3u-e5h5d9-154cy6y');
     check('Xtream normaliza endpoint',
         window.BuroXtream.normalizeServer('https://provider.test/base/player_api.php?x=1') === 'https://provider.test/base');
     check('Xtream resolve episódio somente no momento do play',
@@ -1669,6 +1671,10 @@ async function run() {
         window.BuroApp.state.screen === 'SHELL' && window.BuroApp.state.section === 'HOME' &&
         Boolean(window.document.querySelector('.real-home-hero [data-action="play"]')) &&
         Boolean(window.document.querySelector('.real-home-hero [data-action="movie-details"]')));
+    /* O progresso retirado acima devolve o destaque à rotação. Sem desenhar de
+       novo, os índices lidos a seguir seriam os da rotação anterior, e o teste
+       passava ou falhava conforme a ordem editorial do dia. */
+    window.BuroApp.render();
     var heroMovieIndex = Number(window.BuroApp.state.screenData.heroIndex) || 0;
     var heroSeriesIndex = (window.BuroApp.state.screenData.heroRotation || []).map(function (item) {
         return item.contentType;
