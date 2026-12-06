@@ -134,7 +134,7 @@ class M3uParserTest {
             """
             #EXTM3U
             #EXTINF:-1,Broken
-            https://example.invalid/a path/master.m3u8
+            https://example.invalid/%zz/master.m3u8
             #EXTINF:-1,Valid
             https://example.invalid/valid.m3u8
             """.trimIndent()
@@ -232,6 +232,31 @@ class M3uParserTest {
             "the giant line must not be read in full (read ${counting.bytesRead} bytes)",
             counting.bytesRead < 2L * 1024L * 1024L,
         )
+    }
+
+    @Test
+    fun `keeps servers with an underscore and files with a space`() {
+        val playlist =
+            """
+            #EXTM3U url-tvg="http://my_guide.example.invalid/epg.xml"
+            #EXTINF:-1,Underscore
+            http://my_server.example.invalid:8080/live/1.ts
+            #EXTINF:-1,Space
+            http://example.invalid/movie/a film.mp4|User-Agent=Some Player
+            #EXTINF:-1,No host
+            http://:8080/live/1.ts
+            #EXTINF:-1,Broken host
+            http://exa mple/live/1.ts
+            """.trimIndent()
+
+        val result = parse(playlist)
+
+        assertEquals(
+            listOf("http://my_server.example.invalid:8080/live/1.ts", "http://example.invalid/movie/a%20film.mp4"),
+            result.channels.map(ParsedChannel::streamUri),
+        )
+        assertEquals("Some Player", result.channels.last().requestHeaders["User-Agent"])
+        assertEquals(listOf("http://my_guide.example.invalid/epg.xml"), result.header.epgUrls)
     }
 
     @Test
@@ -350,6 +375,28 @@ class M3uParserTest {
             },
         )
         assertEquals(0, result.suppressedWarningCount)
+    }
+
+    @Test
+    fun `a Windows-1252 byte far into a large list does not abort the import`() {
+        val filler =
+            buildString {
+                append("#EXTM3U\n")
+                repeat(12_000) { n ->
+                    append("#EXTINF:-1 group-title=\"Filler\",Channel $n\nhttps://example.invalid/channel/$n/master.m3u8\n")
+                }
+            }.toByteArray(StandardCharsets.UTF_8)
+        assertTrue("the accent must come after the encoding probe", filler.size > 1024 * 1024)
+        val late =
+            "#EXTINF:-1,Coração\nhttps://example.invalid/late.m3u8\n".toByteArray(Charset.forName("windows-1252")) +
+                "#EXTINF:-1,Ação 🎬\nhttps://example.invalid/utf8.m3u8\n#EXTINF:-1,Fim\nhttps://example.invalid/fim.m3u8"
+                    .toByteArray(StandardCharsets.UTF_8)
+
+        val result = M3uParser().parse(ByteArrayInputStream(filler + late))
+
+        assertEquals(12_003, result.channels.size)
+        assertEquals(listOf("Coração", "Ação 🎬", "Fim"), result.channels.takeLast(3).map(ParsedChannel::name))
+        assertEquals(1, result.warnings.count { it.code == M3uWarningCode.WINDOWS_1252_FALLBACK })
     }
 
     @Test

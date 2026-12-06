@@ -1,6 +1,7 @@
 package com.lucasserafin94.iptvburo.playlist
 
 import com.lucasserafin94.iptvburo.domain.model.PlaylistHeader
+import java.io.BufferedReader
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -343,9 +344,7 @@ class M3uParser(
         }
 
         val replayInput = replay(probe, 0, probeLength, remainderInput)
-        return if (isStrictUtf8(probe, probeLength, reachedEndOfInput)) {
-            strictReader(replayInput, StandardCharsets.UTF_8)
-        } else {
+        val warnFallback = {
             warnings.addPriority(
                 warning(
                     code = M3uWarningCode.WINDOWS_1252_FALLBACK,
@@ -354,8 +353,70 @@ class M3uParser(
                         "The input was not valid UTF-8 and was decoded as Windows-1252.",
                 ),
             )
+        }
+        return if (isStrictUtf8(probe, probeLength, reachedEndOfInput)) {
+            // Only the probe is known to be UTF-8. A large list whose first accented title comes
+            // after it must not lose the whole import to that one byte.
+            BufferedReader(Utf8OrWindows1252Reader(replayInput, warnFallback))
+        } else {
+            warnFallback()
             InputStreamReader(replayInput, WINDOWS_1252)
         }
+    }
+
+    /**
+     * UTF-8, with any bytes that are not read as Windows-1252 instead of failing.
+     *
+     * Always behind a [BufferedReader]: a character outside the basic plane needs room for two chars.
+     */
+    private class Utf8OrWindows1252Reader(
+        private val input: InputStream,
+        private val onFirstFallback: () -> Unit,
+    ) : Reader() {
+        private val decoder =
+            StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+        private val storage = ByteArray(UTF8_VALIDATION_BUFFER_SIZE)
+        private val bytes = ByteBuffer.wrap(storage).apply { limit(0) }
+        private var ended = false
+        private var fellBack = false
+
+        override fun read(
+            buffer: CharArray,
+            offset: Int,
+            length: Int,
+        ): Int {
+            val output = CharBuffer.wrap(buffer, offset, length)
+            while (output.hasRemaining()) {
+                val result = decoder.decode(bytes, output, ended)
+                if (result.isOverflow) break
+                if (result.isError) {
+                    if (!output.hasRemaining()) break
+                    if (!fellBack) onFirstFallback()
+                    fellBack = true
+                    output.put(String(storage, bytes.position(), 1, WINDOWS_1252))
+                    bytes.position(bytes.position() + 1)
+                    decoder.reset()
+                } else if (ended || output.position() > 0) {
+                    // Input ran out: hand over what there is before blocking for more.
+                    break
+                } else {
+                    fill()
+                }
+            }
+            return if (output.position() > 0 || length == 0) output.position() else -1
+        }
+
+        private fun fill() {
+            bytes.compact()
+            val count = input.read(storage, bytes.position(), bytes.remaining())
+            if (count < 0) ended = true else bytes.position(bytes.position() + count)
+            bytes.flip()
+        }
+
+        // The caller owns the input.
+        override fun close() = Unit
     }
 
     private fun strictReader(
@@ -480,8 +541,15 @@ class M3uParser(
             } catch (_: URISyntaxException) {
                 return false
             }
-        return uri.scheme?.lowercase(Locale.ROOT) in SAFE_STREAM_SCHEMES && uri.host != null
+        return uri.scheme?.lowercase(Locale.ROOT) in SAFE_STREAM_SCHEMES && namesHost(uri)
     }
+
+    /**
+     * Whether [uri] names a server. `URI.getHost` is null for a name with an underscore, which no
+     * hostname should have and which provider servers have all the same.
+     */
+    private fun namesHost(uri: URI): Boolean =
+        uri.host != null || uri.rawAuthority?.matches(LENIENT_AUTHORITY) == true
 
     private fun parseExtInf(
         line: String,
@@ -560,7 +628,9 @@ class M3uParser(
         warnings: MutableList<M3uWarning>,
     ): ParsedStream? {
         val pipeIndex = line.indexOf('|')
-        val rawUri = (if (pipeIndex >= 0) line.substring(0, pipeIndex) else line).trim()
+        // A space in a file name is the one malformation common enough in real lists to repair.
+        val rawUri =
+            (if (pipeIndex >= 0) line.substring(0, pipeIndex) else line).trim().replace(" ", "%20")
         val headerPayload =
             if (pipeIndex >= 0) {
                 line.substring(pipeIndex + 1)
@@ -592,7 +662,7 @@ class M3uParser(
         // An opaque URI such as `http:foo` passes the scheme check while naming no host at all.
         // Handed to a player it fails later and somewhere less clear, so it is refused here with
         // the same warning kind as the other unusable schemes.
-        if (scheme in HIERARCHICAL_STREAM_SCHEMES && uri.host == null) {
+        if (scheme in HIERARCHICAL_STREAM_SCHEMES && !namesHost(uri)) {
             warnings +=
                 warning(
                     M3uWarningCode.UNSAFE_STREAM_URI_SCHEME,
@@ -987,6 +1057,7 @@ class M3uParser(
 
         /** Schemes whose URIs must name a host; an opaque `http:foo` is not a stream address. */
         val HIERARCHICAL_STREAM_SCHEMES = setOf("http", "https")
+        val LENIENT_AUTHORITY = Regex("""(?:[^@]*@)?[A-Za-z0-9._-]+(?::\d*)?""")
         val WINDOWS_1252: Charset = Charset.forName("windows-1252")
         val UTF8_BOM_BYTES =
             byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())

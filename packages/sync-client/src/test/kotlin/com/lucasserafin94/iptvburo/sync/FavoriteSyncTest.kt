@@ -30,6 +30,22 @@ class FavoriteSyncTest {
     }
 
     @Test
+    fun `a device whose clock runs behind still removes and re-adds`() {
+        val phone = FavoriteSync.localChanges(listOf(film), FavoriteSync.Ledger(), nowMillis = 100_000)
+        val tv = FavoriteSync.applyRemote(phone.records, FavoriteSync.Ledger(), revision = 1, localProfiles = listOf("Ana"))
+        val shown = FavoriteSync.localChanges(listOf(film), tv.ledger, nowMillis = 40_000).ledger
+
+        // The server only keeps an edit newer than the one it has.
+        val removed = FavoriteSync.localChanges(emptyList(), shown, nowMillis = 50_000)
+        assertTrue(removed.records.single().deleted)
+        assertTrue("the server would ignore the removal", removed.records.single().updatedAtMillis > 100_000)
+        assertEquals(1, FavoriteSync.applyRemote(removed.records, phone.ledger, 2, listOf("Ana")).remove.size)
+
+        val again = FavoriteSync.localChanges(listOf(film), removed.ledger, nowMillis = 60_000)
+        assertTrue(again.records.single().updatedAtMillis > removed.records.single().updatedAtMillis)
+    }
+
+    @Test
     fun `another device's favourite arrives, and its removal goes away again`() {
         val phone = FavoriteSync.localChanges(listOf(series), FavoriteSync.Ledger(), nowMillis = 1_000)
 

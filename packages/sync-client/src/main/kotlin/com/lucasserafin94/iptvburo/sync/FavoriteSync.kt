@@ -65,7 +65,9 @@ object FavoriteSync {
      * ([localProfiles]; a deleted or renamed profile is not every favourite removed), and the title
      * is still there to be favourited ([stillListed]; a playlist taken away is not a removal
      * either). Anything else simply stops counting as held here. Both kinds are stamped
-     * [nowMillis], which is what lets the newer edit win on the server.
+     * [nowMillis], which is what lets the newer edit win on the server — or just after the edit they
+     * replace, when this device's clock runs behind it. Stamped older, the server would ignore the
+     * change without a word and the household would keep what was removed here.
      */
     fun localChanges(
         current: Collection<Local>,
@@ -82,8 +84,9 @@ object FavoriteSync {
             val known = entries[key]
             when {
                 known == null || !known.present -> {
-                    records += record(favorite, deleted = false, nowMillis)
-                    entries[key] = LedgerEntry(favorite, present = true, changedAtMillis = nowMillis)
+                    val stamp = stampAfter(known, nowMillis)
+                    records += record(favorite, deleted = false, stamp)
+                    entries[key] = LedgerEntry(favorite, present = true, changedAtMillis = stamp)
                 }
                 // Arrived from elsewhere and now shown here: from now on its absence is a removal.
                 !known.heldHere -> entries[key] = known.copy(heldHere = true)
@@ -93,8 +96,9 @@ object FavoriteSync {
             if (!known.present || key in now || !known.heldHere) return@forEach
             val profileStillHere = profiles == null || SyncEntry.normaliseProfile(known.favorite.profile) in profiles
             if (profileStillHere && stillListed(known.favorite)) {
-                records += record(known.favorite, deleted = true, nowMillis)
-                entries[key] = known.copy(present = false, changedAtMillis = nowMillis)
+                val stamp = stampAfter(known, nowMillis)
+                records += record(known.favorite, deleted = true, stamp)
+                entries[key] = known.copy(present = false, changedAtMillis = stamp)
             } else {
                 entries[key] = known.copy(heldHere = false)
             }
@@ -136,6 +140,9 @@ object FavoriteSync {
         }
         return Incoming(add, remove, Ledger(revision = maxOf(ledger.revision, revision), entries = entries))
     }
+
+    private fun stampAfter(known: LedgerEntry?, nowMillis: Long): Long =
+        if (known == null) nowMillis else maxOf(nowMillis, known.changedAtMillis + 1)
 
     private fun record(
         favorite: Local,

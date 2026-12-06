@@ -90,8 +90,13 @@ class FavoriteSyncSession(
      * Pushes what changed here and pulls what changed elsewhere, page after page.
      *
      * The ledger is saved after every page, so a crash half-way leaves the device asking again only
-     * for what it had not yet taken in. Being told the device is no longer in a household ends its
-     * membership, which stops the background exchange.
+     * for what it had not yet taken in. For the same reason a page that fails after others were
+     * accepted still ends in success, with what those pages brought: the saved ledger says they were
+     * applied, so a caller that never saw them would lose an addition for good and push a removal
+     * back as a new favourite. What was left goes in the next exchange.
+     *
+     * Being told the device is no longer in a household ends its membership, which stops the
+     * background exchange.
      */
     fun exchange(
         current: Collection<FavoriteSync.Local>,
@@ -117,18 +122,23 @@ class FavoriteSyncSession(
         ledger = ledger.copy(entries = ledger.entries + worked.filterKeys { it !in pushed })
         var pages = 0
         while (true) {
-            val batch = pending.take(MAX_PUSH)
-            pending = pending.drop(MAX_PUSH)
+            val batch = nextBatch(pending)
+            pending = pending.drop(batch.size)
             val page =
                 when (val result = client.exchange(ledger.revision, batch)) {
                     is SyncResult.Success -> result.value
                     is SyncResult.Failure -> {
                         if (result.reason == SyncFailure.NOT_IN_GROUP) store.isMember = false
+                        if (pages > 0) break
                         return result
                     }
                 }
             ledger = ledger.copy(entries = ledger.entries + batch.mapNotNull { sent -> worked[sent.key]?.let { sent.key to it } })
             val incoming = FavoriteSync.applyRemote(page.records, ledger, page.revision, localProfiles)
+            // A later page has the last word on a title an earlier one also carried.
+            val changed = (incoming.add + incoming.remove).mapTo(HashSet(), FavoriteSync.Local::recordKey)
+            add.removeAll { it.recordKey in changed }
+            remove.removeAll { it.recordKey in changed }
             add += incoming.add
             remove += incoming.remove
             ledger = incoming.ledger
@@ -137,6 +147,17 @@ class FavoriteSyncSession(
             if ((!page.hasMore && pending.isEmpty()) || pages >= MAX_PAGES) break
         }
         return SyncResult.Success(Outcome(add, remove))
+    }
+
+    /** As many of [pending] as one request may carry, by count and by size; at least one. */
+    private fun nextBatch(pending: List<SyncRecord>): List<SyncRecord> {
+        var bytes = 0
+        val fitting =
+            pending.take(MAX_PUSH).takeWhile { record ->
+                bytes += SyncClient.encodedBytes(record)
+                bytes <= MAX_PUSH_BYTES
+            }
+        return fitting.ifEmpty { pending.take(1) }
     }
 
     fun loadLedger(): FavoriteSync.Ledger = LedgerCodec.decode(store.readLedger())
@@ -148,6 +169,12 @@ class FavoriteSyncSession(
     companion object {
         /** The server's limit per push. */
         private const val MAX_PUSH = 200
+
+        /**
+         * The server refuses a body over 32 KB as if it were empty, and 200 ordinary favourites are
+         * more than 50 KB. The 2 KB left over hold the device's proof and the rest of the envelope.
+         */
+        private const val MAX_PUSH_BYTES = 30 * 1024
 
         /** A household's whole library many times over; stops a misbehaving server looping us. */
         private const val MAX_PAGES = 100

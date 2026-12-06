@@ -88,16 +88,7 @@ class SyncClient(
                 add(
                     "records",
                     JsonArray().apply {
-                        records.forEach { record ->
-                            add(
-                                JsonObject().apply {
-                                    addProperty("key", record.key)
-                                    addProperty("updatedAt", record.updatedAtMillis)
-                                    addProperty("deleted", record.deleted)
-                                    addProperty("data", record.data)
-                                },
-                            )
-                        }
+                        records.forEach { record -> add(encode(record)) }
                     },
                 )
             },
@@ -165,12 +156,23 @@ class SyncClient(
             else -> if (status == 429 || status >= 500) SyncFailure.NETWORK else SyncFailure.REJECTED
         }
 
-    private companion object {
-        val JSON = "application/json".toMediaType()
-        val random = SecureRandom()
+    internal companion object {
+        private val JSON = "application/json".toMediaType()
+        private val random = SecureRandom()
+
+        private fun encode(record: SyncRecord): JsonObject =
+            JsonObject().apply {
+                addProperty("key", record.key)
+                addProperty("updatedAt", record.updatedAtMillis)
+                addProperty("deleted", record.deleted)
+                addProperty("data", record.data)
+            }
+
+        /** What [record] takes up in an exchange's body, its separating comma included. */
+        fun encodedBytes(record: SyncRecord): Int = encode(record).toString().toByteArray().size + 1
 
         /** 16 random bytes as 22 base64url characters, the shape the server accepts. */
-        fun freshNonce(): String {
+        private fun freshNonce(): String {
             val bytes = ByteArray(16).also(random::nextBytes)
             return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
         }
