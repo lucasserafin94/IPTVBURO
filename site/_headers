@@ -46,3 +46,7 @@
 /fonts/*
   Cache-Control: public, max-age=31536000, immutable
   Access-Control-Allow-Origin: *
+
+# Artwork changes by getting a new filename (-v2), so a week of cache is safe.
+/assets/*
+  Cache-Control: public, max-age=604800

@@ -5,22 +5,44 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#090A0D">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Organize TV, filmes e séries das suas fontes autorizadas e conheça o Offline Vault que está chegando ao app móvel.">
+  <meta name="description" content="Player IPTV para Windows, Android, Android TV e Mac. Abra suas listas M3U e contas Xtream autorizadas, com perfis, favoritos e Multiview. 7 dias grátis.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
   <meta property="og:type" content="website">
+  <meta property="og:locale" content="pt_BR">
+  <meta property="og:site_name" content="IPTV BURO">
   <meta property="og:url" content="https://iptvburo.pages.dev/">
-  <meta property="og:title" content="IPTV BURO — Sua biblioteca, finalmente organizada">
-  <meta property="og:description" content="Sua biblioteca cinematográfica, com Offline Vault em preparação para assistir no mobile mesmo quando a internet falhar.">
+  <meta property="og:title" content="IPTV BURO — Player IPTV para Windows, Android TV e Mac">
+  <meta property="og:description" content="Player IPTV para Windows, Android, Android TV e Mac. Abra suas listas M3U e contas Xtream autorizadas, com perfis, favoritos e Multiview. 7 dias grátis.">
   <meta property="og:image" content="https://iptvburo.pages.dev/og.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="IPTV BURO — Sua biblioteca, finalmente organizada">
-  <meta name="twitter:description" content="TV, filmes, séries e Offline Vault em preparação para o mobile.">
+  <meta name="twitter:title" content="IPTV BURO — Player IPTV para Windows, Android TV e Mac">
+  <meta name="twitter:description" content="Player IPTV para Windows, Android, Android TV e Mac. Abra suas listas M3U e contas Xtream autorizadas, com perfis, favoritos e Multiview. 7 dias grátis.">
   <meta name="twitter:image" content="https://iptvburo.pages.dev/og.png">
-  <title>IPTV BURO — Sua biblioteca, finalmente organizada</title>
+  <title>IPTV BURO — Player IPTV para Windows, Android TV e Mac</title>
   <link rel="icon" href="buro-mark.png">
   <link rel="canonical" href="https://iptvburo.pages.dev/">
   <link rel="preload" href="fonts/inter-latin-var.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/app-hero.webp" as="image" type="image/webp" fetchpriority="high">
   <link rel="stylesheet" href="styles.css">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      { "@type": "WebSite", "name": "IPTV BURO", "url": "https://iptvburo.pages.dev/", "inLanguage": "pt-BR" },
+      {
+        "@type": "SoftwareApplication",
+        "name": "IPTV BURO",
+        "url": "https://iptvburo.pages.dev/",
+        "image": "https://iptvburo.pages.dev/og.png",
+        "description": "Player e organizador para listas M3U, contas Xtream e portais Stalker autorizados pelo usuário. Não fornece canais, filmes ou listas.",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "Windows 10, Windows 11, Android 6.0+, Android TV, macOS",
+        "softwareVersion": "4.5.0",
+        "offers": { "@type": "Offer", "price": "99.90", "priceCurrency": "BRL", "description": "Licença de 2 anos para um dispositivo, com 7 dias grátis antes da compra" }
+      }
+    ]
+  }
+  </script>
   <script src="site.js" defer></script>
 </head>
 <body>
@@ -63,7 +85,7 @@
         <div class="download-list" id="download-list" role="menu" hidden data-download-list>
           <a role="menuitem" href="https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-windows-x64-unsigned.msi" data-platform="windows">
             <span class="download-symbol" aria-hidden="true">⊞</span>
-            <span><b>Windows 10/11</b><small data-i18n="downloadWindowsMeta">Instalador MSI · 323 MB</small></span>
+            <span><b>Windows 10/11</b><small data-i18n="downloadWindowsMeta">Instalador MSI · 325 MB</small></span>
           </a>
           <a role="menuitem" href="https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-android-debug.apk" data-platform="android">
             <span class="download-symbol" aria-hidden="true">△</span>
@@ -71,13 +93,13 @@
           </a>
           <a role="menuitem" href="https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-macos-arm64-unsigned.dmg" data-platform="macos">
             <span class="download-symbol" aria-hidden="true">⌘</span>
-            <span><b>macOS · Apple Silicon</b><small>M1, M2, M3, M4 · DMG · 173 MB</small></span>
+            <span><b>macOS · Apple Silicon</b><small>M1, M2, M3, M4 · DMG · 168 MB</small></span>
           </a>
           <a role="menuitem" href="https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-macos-x64-unsigned.dmg" data-platform="macos">
             <span class="download-symbol" aria-hidden="true">⌘</span>
-            <span><b>macOS · Intel</b><small>DMG · 182 MB</small></span>
+            <span><b>macOS · Intel</b><small>DMG · 177 MB</small></span>
           </a>
-          <p class="download-note" data-i18n="downloadNote">Versões de prévia da v4.5.0. O Windows pode mostrar um aviso do SmartScreen e o Android pede permissão para instalar fora da loja.</p>
+          <p class="download-note" data-i18n="downloadNote">Versões de prévia da v4.5.0. O Windows e o macOS podem mostrar um aviso de segurança e o Android pede permissão para instalar fora da loja.</p>
         </div>
       </div>
       <a class="header-cta" href="#pagamento" data-i18n="activate">Ativar dispositivo</a>
@@ -93,7 +115,7 @@
       </div>
 
       <div class="hero-copy reveal">
-        <p class="eyebrow"><span class="eyebrow-dot"></span><span data-i18n="heroEyebrow">PLAYER PREMIUM · SUA FONTE, SUA BIBLIOTECA</span></p>
+        <p class="eyebrow"><span class="eyebrow-dot"></span><span data-i18n="heroEyebrow">PLAYER IPTV PARA WINDOWS, ANDROID E MAC</span></p>
         <h1 id="hero-title" data-i18n="heroTitle">Tudo o que você assiste.<br>Finalmente no lugar certo.</h1>
         <p class="hero-lead" data-i18n="heroLead">
           Organize TV ao vivo, filmes e séries das fontes autorizadas que você já possui — numa experiência rápida, privada e cinematográfica.
@@ -103,7 +125,7 @@
             <span class="play-symbol" aria-hidden="true">▶</span>
             <span data-i18n="watchDemo">Ver como funciona</span>
           </a>
-          <a class="button button-secondary" href="#pagamento" data-i18n="startTrial">Começar os 7 dias grátis</a>
+          <a class="button button-secondary" href="#plataformas" data-i18n="startTrial">Começar os 7 dias grátis</a>
         </div>
         <div class="hero-facts" aria-label="Resumo do produto">
           <span><b>7</b> <span data-i18n="factTrial">dias grátis</span></span>
@@ -173,7 +195,7 @@
             <div class="stage-backdrop" data-stage-backdrop></div>
             <div class="stage-gradient" aria-hidden="true"></div>
             <figure class="real-screen" aria-label="Captura real do IPTV BURO">
-              <img src="assets/app-home-real.png" data-real-screen alt="Tela inicial real do IPTV BURO, com destaque e continuar assistindo" width="953" height="535" loading="eager">
+              <img src="assets/app-home-real.webp" data-real-screen alt="Tela inicial real do IPTV BURO, com destaque e continuar assistindo" width="953" height="535" loading="eager">
               <figcaption><span aria-hidden="true"></span>CAPTURA REAL DO APP</figcaption>
             </figure>
             <div class="stage-copy">
@@ -212,7 +234,7 @@
         </ul>
       </div>
       <div class="motion-player reveal" data-parallax="-38">
-        <video autoplay muted loop playsinline preload="metadata" poster="assets/poster-wall-variety-v2.png" aria-label="Vinheta cinematográfica do IPTV BURO">
+        <video autoplay muted loop playsinline preload="metadata" poster="assets/poster-wall-variety-v2.webp" aria-label="Vinheta cinematográfica do IPTV BURO">
           <source src="assets/buro-reel.mp4" type="video/mp4">
         </video>
         <div class="video-caption"><span class="live-dot"></span><span data-i18n="motionCaption">Experiência visual IPTV BURO</span></div>
@@ -230,7 +252,7 @@
 
       <div class="feature-story reveal">
         <div class="feature-story-art" data-parallax="-26">
-          <img src="assets/feature-poster-grid-v2.png" alt="Coleção cinematográfica do IPTV BURO, com experiências para TV ao vivo, famílias, biblioteca e múltiplas telas" width="1024" height="1536" loading="lazy">
+          <img src="assets/feature-poster-grid-v2.webp" alt="Coleção cinematográfica do IPTV BURO, com experiências para TV ao vivo, famílias, biblioteca e múltiplas telas" width="1024" height="1536" loading="lazy">
         </div>
         <div class="feature-story-copy">
           <span class="number">01</span>
@@ -281,7 +303,7 @@
             <div class="offline-phone-bar"><span>20:48</span><span>● ● ●</span></div>
             <div class="offline-phone-title"><img src="buro-mark.png" alt="" width="24" height="24"><span>OFFLINE VAULT</span></div>
             <div class="offline-cover">
-              <img src="assets/poster-wall-series-v2.png" alt="" width="1667" height="937" loading="lazy">
+              <img src="assets/poster-wall-series-v2.webp" alt="" width="1667" height="937" loading="lazy">
               <span>↓</span>
             </div>
             <div class="offline-progress"><i></i></div>
@@ -325,17 +347,22 @@
       <div class="platform-grid reveal">
         <article class="platform-card featured">
           <span class="platform-symbol">⊞</span>
-          <div><h3>Windows 10/11</h3><p data-i18n="windowsBody">Player integrado, catálogo completo, Multiview e atualizações verificadas.</p></div>
+          <div><h3>Windows 10/11</h3><p data-i18n="windowsBody">Player integrado, catálogo completo, Multiview e atualizações verificadas.</p><div class="platform-links"><a class="platform-download" href="https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-windows-x64-unsigned.msi" data-i18n="getWindows">Baixar para Windows</a><a href="player-iptv-windows" hreflang="pt-BR" data-i18n="guideWindows">Como instalar no Windows</a></div></div>
           <span class="platform-tag" data-i18n="previewAvailable">Prévia disponível</span>
         </article>
         <article class="platform-card">
           <span class="platform-symbol">△</span>
-          <div><h3>Android / Android TV</h3><p data-i18n="androidBody">Aplicativo adaptativo com Media3, perfis, catálogo e reprodução. Offline Vault em preparação para o mobile.</p></div>
+          <div><h3>Android / Android TV</h3><p data-i18n="androidBody">Para celular, tablet e TV com Android 6.0 ou mais novo, com perfis, catálogo e controle remoto. Offline Vault em preparação para o mobile.</p><div class="platform-links"><a class="platform-download" href="https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-android-debug.apk" data-i18n="getAndroid">Baixar APK</a><a href="player-iptv-android-tv" hreflang="pt-BR" data-i18n="guideAndroid">Como instalar na Android TV</a></div></div>
+          <span class="platform-tag" data-i18n="previewAvailable">Prévia disponível</span>
+        </article>
+        <article class="platform-card">
+          <span class="platform-symbol">⌘</span>
+          <div><h3>macOS</h3><p data-i18n="macBody">O mesmo player do computador, em versões para Mac com chip Apple e com Intel.</p><div class="platform-links"><a class="platform-download" href="https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-macos-arm64-unsigned.dmg">Apple Silicon</a><a class="platform-download" href="https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-macos-x64-unsigned.dmg">Intel</a></div></div>
           <span class="platform-tag" data-i18n="previewAvailable">Prévia disponível</span>
         </article>
         <article class="platform-card dimmed">
           <span class="platform-symbol">＋</span>
-          <div><h3 data-i18n="nextPlatforms">Outras plataformas</h3><p data-i18n="nextPlatformsBody">Fire TV, Apple, Samsung, LG e mais fazem parte do roteiro, não da promessa atual.</p></div>
+          <div><h3 data-i18n="nextPlatforms">Outras plataformas</h3><p data-i18n="nextPlatformsBody">Fire TV, iPhone, iPad, Samsung, LG e mais fazem parte do roteiro, não da promessa atual.</p></div>
           <span class="platform-tag muted" data-i18n="planned">Planejado</span>
         </article>
       </div>
@@ -360,7 +387,7 @@
       <div class="price-card reveal">
         <div class="price-topline"><span data-i18n="licenseLabel">Licença por dispositivo</span><b data-i18n="singlePayment">PAGAMENTO ÚNICO</b></div>
         <div class="price-value"><sup>€</sup><strong>9,90</strong><span>/<i>2</i> <em data-i18n="years">anos</em></span></div>
-        <p class="regional-note" data-i18n="regionalPrice">O valor final e a moeda são confirmados antes do pagamento.</p>
+        <p class="regional-note" data-i18n="regionalPrice">No Brasil: R$ 99,90. O valor final e a moeda são confirmados antes do pagamento.</p>
 
         <form class="activation-form" action="https://iptvburo.iptvburo.workers.dev/comprar" method="get" data-payment-form>
           <label for="device-code" data-i18n="deviceCode">Código do dispositivo</label>
@@ -415,7 +442,7 @@
         <img src="buro-mark.png" alt="" width="48" height="48">
         <p class="kicker">IPTV BURO</p>
         <h2 data-i18n="closingTitle">Sua fonte.<br>Sua tela.<br>Do seu jeito.</h2>
-        <a class="button button-primary" href="#pagamento" data-i18n="startTrial">Começar os 7 dias grátis</a>
+        <a class="button button-primary" href="#plataformas" data-i18n="startTrial">Começar os 7 dias grátis</a>
       </div>
     </section>
   </main>
@@ -428,7 +455,8 @@
     <div class="footer-links">
       <div><b data-i18n="footerProduct">Produto</b><a href="#demonstracao" data-i18n="navDemo">Demonstração</a><a href="#recursos" data-i18n="navFeatures">Funções</a><a href="#plataformas" data-i18n="navPlatforms">Plataformas</a></div>
       <div><b data-i18n="footerActivation">Ativação</b><a href="#pagamento" data-i18n="navPricing">Ativar</a><a data-footer-key href="https://iptvburo.iptvburo.workers.dev/ativar?lang=pt" data-i18n="useKey">Usar uma chave</a></div>
-      <div><b data-i18n="footerProject">Projeto</b><a href="privacy.html">Política de privacidade</a><a href="https://github.com/lucasserafin94/IPTVBURO" target="_blank" rel="noreferrer">GitHub ↗</a><a href="https://github.com/lucasserafin94/IPTVBURO/releases" target="_blank" rel="noreferrer" data-i18n="releases">Versões ↗</a></div>
+      <div><b data-i18n="footerGuides">Guias</b><a href="player-iptv-windows" hreflang="pt-BR" data-i18n="guideWindows">Como instalar no Windows</a><a href="player-iptv-android-tv" hreflang="pt-BR" data-i18n="guideAndroid">Como instalar na Android TV</a><a href="como-abrir-lista-m3u" hreflang="pt-BR" data-i18n="guideM3u">Como abrir uma lista M3U</a></div>
+      <div><b data-i18n="footerProject">Projeto</b><a href="privacy">Política de privacidade</a><a href="https://github.com/lucasserafin94/IPTVBURO" target="_blank" rel="noreferrer">GitHub ↗</a><a href="https://github.com/lucasserafin94/IPTVBURO/releases" target="_blank" rel="noreferrer" data-i18n="releases">Versões ↗</a></div>
     </div>
     <div class="footer-bottom">
       <span>© <span data-year></span> IPTV BURO</span>

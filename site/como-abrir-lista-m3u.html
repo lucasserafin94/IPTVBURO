@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090A0D">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="O que é uma lista M3U, qual a diferença para M3U8, como abrir no Windows e na Android TV e o que fazer quando a lista não carrega.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta property="og:type" content="article">
+  <meta property="og:locale" content="pt_BR">
+  <meta property="og:site_name" content="IPTV BURO">
+  <meta property="og:url" content="https://iptvburo.pages.dev/como-abrir-lista-m3u">
+  <meta property="og:title" content="Como abrir uma lista M3U no PC e na TV | IPTV BURO">
+  <meta property="og:description" content="O que é uma lista M3U, qual a diferença para M3U8, como abrir no Windows e na Android TV e o que fazer quando a lista não carrega.">
+  <meta property="og:image" content="https://iptvburo.pages.dev/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>Como abrir uma lista M3U no PC e na TV | IPTV BURO</title>
+  <link rel="icon" href="buro-mark.png">
+  <link rel="canonical" href="https://iptvburo.pages.dev/como-abrir-lista-m3u">
+  <link rel="stylesheet" href="styles.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "BreadcrumbList", "itemListElement": [{"@type": "ListItem", "position": 1, "name": "IPTV BURO", "item": "https://iptvburo.pages.dev/"}, {"@type": "ListItem", "position": 2, "name": "Como abrir uma lista M3U", "item": "https://iptvburo.pages.dev/como-abrir-lista-m3u"}]}</script>
+</head>
+<body>
+  <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
+
+  <header class="legal-header">
+    <a class="wordmark" href="/" aria-label="IPTV BURO — início">
+      <img src="buro-mark.png" alt="" width="36" height="36">
+      <span>IPTV <b>BURO</b></span>
+    </a>
+    <a class="legal-back" href="/">← Voltar ao site</a>
+  </header>
+
+  <main class="legal-main guide-main" id="conteudo">
+    <p class="legal-meta">Guia do IPTV BURO</p>
+    <h1>Como abrir uma lista M3U</h1>
+    <p class="legal-lead">Uma lista M3U é um arquivo de texto com nomes e endereços de vídeo ou áudio. Ela não guarda os vídeos: quem abre e organiza esses endereços é o player.</p>
+    <div class="guide-actions"><a class="button button-primary" href="/#plataformas">Baixar o player</a><a class="button button-secondary" href="player-iptv-windows">Ver o player para Windows</a></div>
+
+    <section class="legal-section">
+      <h2>Como é uma lista por dentro</h2>
+      <p>Cada item tem uma linha com o nome e, abaixo, o endereço. Este exemplo é fictício:</p>
+      <pre><code>#EXTM3U
+#EXTINF:-1 group-title="Exemplos",Canal de exemplo
+https://video.example.com/canal/index.m3u8</code></pre>
+      <p>O trecho <b>group-title</b> é a categoria. É ele que permite ao player separar os itens em grupos.</p>
+    </section>
+
+    <section class="legal-section">
+      <h2>Qual a diferença entre M3U e M3U8</h2>
+      <p>Os dois usam o mesmo formato. O M3U8 é salvo em UTF-8, que preserva acentos, e também é a extensão usada nas transmissões HLS. O IPTV BURO abre os dois.</p>
+    </section>
+
+    <section class="legal-section">
+      <h2>Como abrir no Windows</h2>
+      <ol>
+        <li>Instale o <a href="player-iptv-windows">IPTV BURO para Windows</a>.</li>
+        <li>Escolha <b>Importar M3U</b>.</li>
+        <li>Selecione o arquivo .m3u ou .m3u8 e espere a importação terminar.</li>
+      </ol>
+    </section>
+
+    <section class="legal-section">
+      <h2>Como abrir na Android TV ou no celular</h2>
+      <ol>
+        <li>Instale o <a href="player-iptv-android-tv">IPTV BURO para Android</a>.</li>
+        <li>Copie o arquivo da lista para o aparelho.</li>
+        <li>Abra <b>Fontes</b>, escolha <b>Arquivo M3U</b> e selecione a lista.</li>
+      </ol>
+    </section>
+
+    <section class="legal-section">
+      <h2>A lista não abre. O que conferir</h2>
+      <h3>O player diz que o arquivo não é válido</h3>
+      <p>Abra a lista no Bloco de Notas. Ela deve começar com #EXTM3U. Se aparecer uma página da internet ou uma mensagem de erro, o download não trouxe a lista.</p>
+      <h3>A lista abre, mas o canal não toca</h3>
+      <p>O endereço pode ter mudado ou saído do ar. Teste outro item e a sua internet. Se só um falhar, o problema está nesse endereço, e quem pode corrigir é o responsável pela lista.</p>
+      <h3>Os acentos aparecem trocados</h3>
+      <p>Salve o arquivo de novo com a codificação UTF-8 e importe outra vez.</p>
+    </section>
+
+    <section class="legal-section">
+      <h2>Usar lista M3U é legal?</h2>
+      <p>O formato é legal e serve também para rádios, músicas e vídeos próprios. O que importa é o conteúdo: quem distribui canais, filmes e séries precisa ter autorização. Desconfie de listas com milhares de canais pagos de graça ou por um valor muito baixo.</p>
+      <p class="legal-note">O aplicativo não vem com canais, filmes ou listas, e nós não indicamos onde conseguir. Use somente fontes que você tem autorização para acessar, como as da sua operadora, de canais que publicam o próprio sinal ou os seus próprios arquivos.</p>
+    </section>
+
+    <section class="legal-section">
+      <h2>Outros guias</h2>
+      <ul>
+        <li><a href="player-iptv-windows">Player IPTV para Windows</a></li>
+        <li><a href="player-iptv-android-tv">Player IPTV para Android TV</a></li>
+      </ul>
+    </section>
+  </main>
+
+  <footer class="legal-footer">O IPTV BURO é um player. Não vende, hospeda ou fornece conteúdo, listas ou credenciais. <a href="privacy">Política de privacidade</a></footer>
+</body>
+</html>

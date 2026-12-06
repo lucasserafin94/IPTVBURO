@@ -152,3 +152,34 @@ test('the app QR and the public metadata point to the clean Pages address', () =
     assert.ok(!strings.toLowerCase().includes('server is not live'));
   }
 });
+
+test('search engines get real crawl files, a real 404 and one Portuguese address', () => {
+  const origin = 'https://iptvburo.pages.dev/';
+  const read = (name) => readFileSync(new URL(name, siteRoot), 'utf8');
+  assert.ok(read('robots.txt').includes(`Sitemap: ${origin}sitemap.xml`));
+  // Without 404.html Cloudflare Pages answers every unknown address with the home page and a 200.
+  assert.ok(read('404.html').includes('<meta name="robots" content="noindex">'));
+
+  const paths = [...read('sitemap.xml').matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1].slice(origin.length));
+  assert.ok(paths.length >= 5);
+  const titles = new Set();
+  for (const path of paths) {
+    const page = read(path ? `${path}.html` : 'index.html');
+    assert.ok(page.includes(`<link rel="canonical" href="${origin}${path}">`), `${path} canonical`);
+    assert.ok(!/<meta name="robots" content="noindex/.test(page), `${path} is in the sitemap but not indexable`);
+    titles.add(page.match(/<title>([^<]+)<\/title>/)[1]);
+    for (const [, block] of page.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)) JSON.parse(block);
+    for (const [, href] of page.matchAll(/href="\/?([a-z0-9-]+)"/g)) {
+      assert.ok(existsSync(new URL(`${href}.html`, siteRoot)), `${path || 'home'} links to missing ${href}`);
+    }
+  }
+  assert.equal(titles.size, paths.length, 'every indexed page needs its own title');
+  // A crawler's renderer reports English; following it replaced the Portuguese page being indexed.
+  assert.ok(!/normalizeLanguage\([^;]*navigator\.language/.test(script));
+});
+
+test('every download on the page names the same version as its copy', () => {
+  const versions = new Set([...`${html}
+${script}`.matchAll(/(?:v|"softwareVersion": ")(\d+\.\d+\.\d+)/g)].map((match) => match[1]));
+  assert.equal(versions.size, 1, `mixed versions: ${[...versions].join(', ')}`);
+});
