@@ -83,8 +83,8 @@ check('o xtream.js so aceita exp_date positivo',
 
 process.stdout.write('\nO chip esta ligado ao ecra\n');
 
-check('a data e guardada nas tres autenticacoes',
-    (source.match(/rememberPlaylistExpiry\(account\);/g) || []).length === 3);
+check('a data e guardada nas duas autenticacoes',
+    (source.match(/rememberPlaylistExpiry\(account\);/g) || []).length === 2);
 check('o chip e desenhado ao lado do da licenca',
     source.indexOf('licenceChipHtml() + playlistChipHtml()') >= 0);
 /* Sem regra de "so no ultimo mes": saber quando a lista acaba e uma coisa que se

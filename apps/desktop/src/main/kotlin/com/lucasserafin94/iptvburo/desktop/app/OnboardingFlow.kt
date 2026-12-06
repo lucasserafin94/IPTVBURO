@@ -717,7 +717,7 @@ fun AccountSetupGate(
         // nothing now: once the list is ready the service's own page opens, and the viewer signs
         // in there — BURO never asks for that password.
         val setupText = setupServiceStrings
-        if (onAlsoWebService != null && setupText != null) {
+        if (onAlsoWebService != null && setupText != null && com.lucasserafin94.iptvburo.domain.model.WebServices.offered.isNotEmpty()) {
             var alsoService by remember { mutableStateOf<String?>(null) }
             Spacer(Modifier.height(BuroSpacing.Md))
             Text(
@@ -725,7 +725,7 @@ fun AccountSetupGate(
                 color = BuroColors.TextMuted,
                 style = MaterialTheme.typography.labelLarge,
             )
-            listOf(com.lucasserafin94.iptvburo.domain.model.WebServices.GODORAMA).forEach { brand ->
+            com.lucasserafin94.iptvburo.domain.model.WebServices.offered.forEach { brand ->
                 val chosen = alsoService == brand.id
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = BuroSpacing.Xs),
@@ -807,7 +807,7 @@ fun AccountSetupGate(
             var confirmingService by remember {
                 mutableStateOf<com.lucasserafin94.iptvburo.domain.model.WebServiceBrand?>(null)
             }
-            com.lucasserafin94.iptvburo.domain.model.WebServices.all.forEach { brand ->
+            com.lucasserafin94.iptvburo.domain.model.WebServices.offered.forEach { brand ->
                 Spacer(Modifier.height(BuroSpacing.Md))
                 OutlinedButton(
                     onClick = {

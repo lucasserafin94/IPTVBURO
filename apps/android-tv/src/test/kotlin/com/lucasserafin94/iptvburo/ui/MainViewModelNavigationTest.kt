@@ -18,7 +18,6 @@ import com.lucasserafin94.iptvburo.data.metadata.MetadataClientsProvider
 import com.lucasserafin94.iptvburo.data.download.AndroidDownloadManager
 import com.lucasserafin94.iptvburo.data.licensing.AndroidLicenseService
 import com.lucasserafin94.iptvburo.data.licensing.AndroidLicenseStatus
-import com.lucasserafin94.iptvburo.data.licensing.AssignedPlaylist
 import com.lucasserafin94.iptvburo.data.licensing.RedeemFailure
 import com.lucasserafin94.iptvburo.data.licensing.RedeemOutcome
 import com.lucasserafin94.iptvburo.data.preferences.OnboardingPreferences
@@ -171,62 +170,23 @@ class MainViewModelNavigationTest {
      * engine autoplays audio, so every one begins muted and the sound is raised once it is playing.
      */
     @Test
-    fun `the GoDorama tab opens its page straight away, with nothing to turn on`() = runTest {
+    fun `no content service is offered or can be opened`() = runTest {
         val viewModel = createViewModel(FakeCatalogRepository())
         runCurrent()
-        assertTrue("o perfil adulto padrao nao chegou", viewModel.state.value.canUseWebServices)
-        assertEquals(
-            listOf(WebServices.GODORAMA, WebServices.NO_PRIVADO),
-            viewModel.state.value.visibleWebServices,
-        )
+        val before = viewModel.state.value.content
 
+        assertFalse(viewModel.state.value.canUseWebServices)
+        assertTrue(viewModel.state.value.visibleWebServices.isEmpty())
+        WebServices.all.forEach { brand ->
+            viewModel.openWebService(brand.id)
+            viewModel.enableAndOpenWebService(brand.id)
+        }
         viewModel.selectSection(AppSection.GODORAMA)
-        runCurrent()
-
-        assertEquals(
-            AppContent.WebService(serviceId = WebServices.GODORAMA.id, clearSessionFirst = false),
-            viewModel.state.value.content,
-        )
-    }
-
-    /** The No Privado tab opens its own page, not GoDorama's — the tabs are separate services. */
-    @Test
-    fun `the No Privado tab opens its own page straight away`() = runTest {
-        val viewModel = createViewModel(FakeCatalogRepository())
-        runCurrent()
-
         viewModel.selectSection(AppSection.NO_PRIVADO)
         runCurrent()
 
-        assertEquals(
-            AppContent.WebService(serviceId = WebServices.NO_PRIVADO.id, clearSessionFirst = false),
-            viewModel.state.value.content,
-        )
-    }
-
-    /**
-     * No Privado's terms are for adults: the tab is not marked as used until the 18+ question is
-     * answered (the screen shows the question while it is not), and answering opens the page.
-     */
-    @Test
-    fun `No Privado waits for the 18+ answer before it counts as opened`() = runTest {
-        val viewModel = createViewModel(FakeCatalogRepository())
-        runCurrent()
-
-        viewModel.selectSection(AppSection.NO_PRIVADO)
-        runCurrent()
-        assertFalse(
-            "o No Privado foi marcado antes da pergunta de 18+",
-            WebServices.NO_PRIVADO.id in viewModel.state.value.enabledWebServiceIds,
-        )
-
-        viewModel.enableAndOpenWebService(WebServices.NO_PRIVADO.id)
-        runCurrent()
-        assertEquals(
-            AppContent.WebService(serviceId = WebServices.NO_PRIVADO.id, clearSessionFirst = false, ageConfirmed = true),
-            viewModel.state.value.content,
-        )
-        assertTrue(WebServices.NO_PRIVADO.id in viewModel.state.value.enabledWebServiceIds)
+        assertEquals(before, viewModel.state.value.content)
+        assertTrue(viewModel.state.value.enabledWebServiceIds.isEmpty())
     }
 
     @Test
@@ -239,21 +199,6 @@ class MainViewModelNavigationTest {
         runCurrent()
 
         assertEquals(before, viewModel.state.value.content)
-    }
-
-    @Test
-    fun `another profile's sign-in is cleared before the page loads`() = runTest {
-        val settings = FakeWebServiceSettings().apply { owner = "another-profile" }
-        val viewModel = createViewModel(FakeCatalogRepository(), webServiceSettings = settings)
-        runCurrent()
-
-        viewModel.selectSection(AppSection.GODORAMA)
-        runCurrent()
-
-        assertEquals(
-            AppContent.WebService(serviceId = WebServices.GODORAMA.id, clearSessionFirst = true),
-            viewModel.state.value.content,
-        )
     }
 
     @Test
@@ -899,142 +844,6 @@ class MainViewModelNavigationTest {
     }
 
     @Test
-    fun `a playlist the seller assigned is imported automatically after a valid licence check`() = runTest {
-        val assigned = AssignedPlaylist("http://provedor.example:8080", "cliente1", "senha1")
-        val licence = RecordingLicenseService(assignedPlaylist = assigned)
-        val repository = FakeCatalogRepository()
-        val viewModel = createViewModel(repository, licenseService = licence)
-        // These fixtures start with onboarding not yet accepted, which is what normally triggers
-        // the first licence check; a real boot with onboarding already accepted takes the same path
-        // through the same private checkLicense(), so calling the public entry point it shares with
-        // "try again" on the licence gate screen exercises the same code this feature hooks into.
-        viewModel.refreshLicense()
-        advanceUntilIdle()
-
-        assertEquals(1, repository.importXtreamCallCount)
-        assertEquals("http://provedor.example:8080", repository.lastXtreamRequest?.serverUrl)
-        assertEquals("cliente1", repository.lastXtreamRequest?.username)
-        assertEquals("senha1", repository.lastXtreamRequest?.password)
-        assertEquals(listOf(null), licence.confirmedFailureCodes)
-    }
-
-    @Test
-    fun `an already-applied assignment is not imported again on the next boot`() = runTest {
-        val assigned = AssignedPlaylist("http://provedor.example:8080", "cliente1", "senha1")
-        val licence = RecordingLicenseService(assignedPlaylist = assigned)
-        val repository =
-            FakeCatalogRepository(
-                existingXtreamSource = Triple("http://provedor.example:8080", "cliente1", "senha1"),
-            )
-        val viewModel = createViewModel(repository, licenseService = licence)
-        viewModel.refreshLicense()
-        advanceUntilIdle()
-
-        assertEquals(0, repository.importXtreamCallCount)
-        // Still confirmed: the customer already has it, so the panel should stop showing it pending.
-        assertEquals(listOf(null), licence.confirmedFailureCodes)
-    }
-
-    @Test
-    fun `no assignment on the server leaves an ordinary boot untouched`() = runTest {
-        val licence = RecordingLicenseService(assignedPlaylist = null)
-        val repository = FakeCatalogRepository()
-        val viewModel = createViewModel(repository, licenseService = licence)
-        viewModel.refreshLicense()
-        advanceUntilIdle()
-
-        assertEquals(0, repository.importXtreamCallCount)
-        assertEquals(emptyList<String?>(), licence.confirmedFailureCodes)
-    }
-
-    @Test
-    fun `a seller-supplied TMDb and OMDb key is applied when the customer has none`() = runTest {
-        val assigned =
-            AssignedPlaylist(
-                "http://provedor.example:8080", "cliente1", "senha1",
-                metadataKey = "tmdb-key-from-seller",
-                criticsKey = "omdb-key-from-seller",
-            )
-        val licence = RecordingLicenseService(assignedPlaylist = assigned)
-        val keyStore = RecordingMetadataKeyStore()
-        val viewModel =
-            createViewModel(FakeCatalogRepository(), licenseService = licence, metadataKeyStore = keyStore)
-        viewModel.refreshLicense()
-        advanceUntilIdle()
-
-        assertEquals("tmdb-key-from-seller", keyStore.readShared())
-        assertEquals("omdb-key-from-seller", keyStore.readCritics())
-    }
-
-    /**
-     * A delivery that carries only a key.
-     *
-     * A seller whose customer already has a working list should be able to hand over a TMDb key
-     * without retyping the address and password. Reported on the panel as "nao deixa eu enviar so
-     * api tmdb preciso enviar tudo".
-     */
-    @Test
-    fun `a delivery with only a key applies the key and imports nothing`() = runTest {
-        val assigned =
-            AssignedPlaylist(
-                serverUrl = null,
-                username = null,
-                password = null,
-                metadataKey = "tmdb-key-from-seller",
-            )
-        val licence = RecordingLicenseService(assignedPlaylist = assigned)
-        val repository = FakeCatalogRepository()
-        val keyStore = RecordingMetadataKeyStore()
-        val viewModel = createViewModel(repository, licenseService = licence, metadataKeyStore = keyStore)
-        viewModel.refreshLicense()
-        advanceUntilIdle()
-
-        assertEquals("tmdb-key-from-seller", keyStore.readShared())
-        // No connection arrived, so there is nothing to import — and importing a blank source
-        // would leave an unusable row the customer would have to delete.
-        assertEquals(0, repository.importXtreamCallCount)
-        // Still confirmed, or the panel keeps showing a delivery that was in fact applied.
-        assertEquals(listOf(null), licence.confirmedFailureCodes)
-    }
-
-    /** The name the seller chose is what the customer sees, rather than the standing label. */
-    @Test
-    fun `the list is named by the seller when they chose a name`() = runTest {
-        val assigned =
-            AssignedPlaylist(
-                "http://provedor.example:8080", "cliente1", "senha1",
-                listLabel = "Plano Familia",
-            )
-        val licence = RecordingLicenseService(assignedPlaylist = assigned)
-        val repository = FakeCatalogRepository()
-        val viewModel = createViewModel(repository, licenseService = licence)
-        viewModel.refreshLicense()
-        advanceUntilIdle()
-
-        assertEquals("Plano Familia", repository.lastXtreamRequest?.displayName)
-    }
-
-    @Test
-    fun `a seller-supplied key never overwrites one the customer already set themselves`() = runTest {
-        val assigned =
-            AssignedPlaylist(
-                "http://provedor.example:8080", "cliente1", "senha1",
-                metadataKey = "tmdb-key-from-seller",
-                criticsKey = "omdb-key-from-seller",
-            )
-        val licence = RecordingLicenseService(assignedPlaylist = assigned)
-        val keyStore = RecordingMetadataKeyStore(shared = "customers-own-tmdb-key")
-        val viewModel =
-            createViewModel(FakeCatalogRepository(), licenseService = licence, metadataKeyStore = keyStore)
-        viewModel.refreshLicense()
-        advanceUntilIdle()
-
-        assertEquals("customers-own-tmdb-key", keyStore.readShared())
-        // No key of their own for OMDb, so the seller's still fills the gap.
-        assertEquals("omdb-key-from-seller", keyStore.readCritics())
-    }
-
-    @Test
     fun `selecting a profile without sources opens source connection`() = runTest {
         val viewModel = createViewModel(FakeCatalogRepository())
         runCurrent()
@@ -1410,23 +1219,6 @@ class MainViewModelNavigationTest {
     }
 
     @Test
-    fun `checking the licence again during the import does not import twice`() = runTest {
-        val gate = CompletableDeferred<Unit>()
-        val repository = FakeCatalogRepository(xtreamImportGate = gate)
-        val licence =
-            RecordingLicenseService(AssignedPlaylist("http://provedor.example:8080", "cliente1", "senha1"))
-        val viewModel = createViewModel(repository, licenseService = licence)
-        viewModel.refreshLicense()
-        runCurrent()
-        viewModel.refreshLicense()
-        runCurrent()
-        gate.complete(Unit)
-        runCurrent()
-
-        assertEquals(1, repository.importXtreamCallCount)
-    }
-
-    @Test
     fun `the home marks the source's latest arrivals whatever the language`() = runTest {
         val viewModel =
             createViewModel(
@@ -1724,11 +1516,8 @@ private data object FakeLicenseService : AndroidLicenseService {
  * refusal it answers with is arbitrary — what matters is that the call happened at all and that the
  * answer reaches the state.
  */
-private class RecordingLicenseService(
-    private val assignedPlaylist: AssignedPlaylist? = null,
-) : AndroidLicenseService {
+private class RecordingLicenseService : AndroidLicenseService {
     val redeemed = mutableListOf<String>()
-    val confirmedFailureCodes = mutableListOf<String?>()
     var checks = 0
 
     override fun check(now: Instant): AndroidLicenseStatus {
@@ -1746,11 +1535,6 @@ private class RecordingLicenseService(
         return RedeemOutcome.Failed(RedeemFailure.ALREADY_USED)
     }
 
-    override fun fetchAssignedPlaylist(): AssignedPlaylist? = assignedPlaylist
-
-    override fun confirmAssignedPlaylist(failureCode: String?) {
-        confirmedFailureCodes += failureCode
-    }
 }
 
 private data object FakeMetadataKeyStore : MetadataKeyStore {

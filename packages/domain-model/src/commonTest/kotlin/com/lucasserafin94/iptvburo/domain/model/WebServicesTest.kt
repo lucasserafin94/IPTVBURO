@@ -11,33 +11,27 @@ class WebServicesTest {
     private val noprivado = WebServices.NO_PRIVADO
 
     @Test
-    fun `an age-restricted service is offered to the adult profile only`() {
-        assertTrue(WebServicePolicy.isOfferedTo(godorama, ViewerKind.ADULT))
-        assertFalse(WebServicePolicy.isOfferedTo(godorama, ViewerKind.KIDS))
-        assertFalse(WebServicePolicy.isOfferedTo(godorama, ViewerKind.GUEST))
+    fun `the app offers no content service to anyone, even one turned on before`() {
+        val stored = WebServices.all.map { it.id }.toSet()
+        ViewerKind.entries.forEach { viewer ->
+            assertEquals(emptyList(), WebServicePolicy.availableServices(viewer))
+            assertEquals(emptyList(), WebServicePolicy.visibleServices(stored, viewer))
+            WebServices.all.forEach { brand -> assertFalse(WebServicePolicy.isOfferedTo(brand, viewer)) }
+        }
     }
 
     @Test
-    fun `a service with no age requirement is offered to everyone`() {
+    fun `an age-restricted service is allowed for the adult profile only`() {
+        assertTrue(WebServicePolicy.allowsAge(godorama, ViewerKind.ADULT))
+        assertFalse(WebServicePolicy.allowsAge(godorama, ViewerKind.KIDS))
+        assertFalse(WebServicePolicy.allowsAge(godorama, ViewerKind.GUEST))
+    }
+
+    @Test
+    fun `a service with no age requirement is allowed for everyone`() {
         val open = godorama.copy(id = "open", minimumAge = 0)
 
-        ViewerKind.entries.forEach { viewer -> assertTrue(WebServicePolicy.isOfferedTo(open, viewer)) }
-    }
-
-    @Test
-    fun `a service turned on is hidden from Kids without forgetting the choice`() {
-        val enabled = setOf(godorama.id)
-
-        assertEquals(listOf(godorama), WebServicePolicy.visibleServices(enabled, ViewerKind.ADULT))
-        assertEquals(emptyList(), WebServicePolicy.visibleServices(enabled, ViewerKind.KIDS))
-        assertEquals(emptyList(), WebServicePolicy.visibleServices(emptySet(), ViewerKind.ADULT))
-    }
-
-    @Test
-    fun `both services are there for an adult with nothing to turn on, and never for Kids`() {
-        assertEquals(listOf(godorama, noprivado), WebServicePolicy.availableServices(ViewerKind.ADULT))
-        assertEquals(emptyList(), WebServicePolicy.availableServices(ViewerKind.KIDS))
-        assertEquals(emptyList(), WebServicePolicy.availableServices(ViewerKind.GUEST))
+        ViewerKind.entries.forEach { viewer -> assertTrue(WebServicePolicy.allowsAge(open, viewer)) }
     }
 
     @Test
@@ -50,9 +44,9 @@ class WebServicesTest {
 
     @Test
     fun `No Privado is adult-only and asks the 18+ question`() {
-        assertTrue(WebServicePolicy.isOfferedTo(noprivado, ViewerKind.ADULT))
-        assertFalse(WebServicePolicy.isOfferedTo(noprivado, ViewerKind.KIDS))
-        assertFalse(WebServicePolicy.isOfferedTo(noprivado, ViewerKind.GUEST))
+        assertTrue(WebServicePolicy.allowsAge(noprivado, ViewerKind.ADULT))
+        assertFalse(WebServicePolicy.allowsAge(noprivado, ViewerKind.KIDS))
+        assertFalse(WebServicePolicy.allowsAge(noprivado, ViewerKind.GUEST))
         assertTrue(noprivado.asksAgeConfirmation)
     }
 
@@ -127,13 +121,6 @@ class WebServicesTest {
         )
         assertEquals("<unparsable>", WebServicePolicy.loggable("not a url"))
         assertEquals("WebServiceBrand(godorama)", godorama.toString())
-    }
-
-    @Test
-    fun `GoDorama turns on without the 18+ question but stays off Kids`() {
-        assertFalse(godorama.asksAgeConfirmation)
-        assertFalse(WebServicePolicy.isOfferedTo(godorama, ViewerKind.KIDS))
-        assertTrue(godorama.copy(asksAgeConfirmation = true).asksAgeConfirmation)
     }
 
     @Test

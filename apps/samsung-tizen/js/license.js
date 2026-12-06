@@ -23,9 +23,7 @@ var BuroLicense = (function () {
         register: BASE + '/v1/register',
         validate: BASE + '/v1/validate',
         redeem: BASE + '/v1/redeem',
-        keyInfo: BASE + '/v1/key-info',
-        provisioningClaim: BASE + '/v1/provisioning/claim',
-        provisioningConfirm: BASE + '/v1/provisioning/confirm'
+        keyInfo: BASE + '/v1/key-info'
     };
 
     /*
@@ -191,91 +189,6 @@ var BuroLicense = (function () {
         }, failed);
     }
 
-    /*
-      Uma lista que o vendedor configurou no painel, para esta TV.
-
-      Existe porque quem vende IPTV vende para gente que nao consegue cadastrar
-      um servidor Xtream no controle remoto: tres campos, um deles uma senha. O
-      cliente le o codigo do aparelho na tela de Licenca, manda por mensagem, e
-      quem vendeu preenche no painel. Aqui a TV so pergunta se ha algo para ela.
-
-      Nao usa `call`: aquele caminho exige um envelope assinado pelo servidor,
-      que faz sentido para licenca — onde a resposta decide se o aplicativo abre
-      — e nao aqui, onde a resposta e uma configuracao que a TV vai validar
-      conectando de verdade. A prova de posse continua sendo exigida no pedido:
-      o codigo aparece na tela, entao ele sozinho nunca pode bastar.
-
-      Silencio (204) e o caso comum: toda abertura de todo aparelho que nunca
-      foi provisionado. Por isso `done(null)` em vez de erro.
-    */
-    /*
-      O que vale a pena aplicar de uma entrega, ou null.
-
-      Uma entrega pode nao trazer conexao nenhuma: so uma chave, so um nome, para
-      um cliente cuja lista ja funciona. Mas servidor, usuario e senha vao juntos
-      ou nenhum — meia credencial nao e entrega parcial, e uma lista que nunca
-      abre, e o erro apareceria na TV do cliente e nao no painel de quem vendeu.
-
-      E precisa sobrar alguma coisa: aplicar um pacote vazio faria a TV confirmar
-      e o servidor apagar uma entrega que nunca foi aplicada.
-    */
-    function usableAssignedSource(source) {
-        var credentials;
-        if (!source) { return null; }
-        credentials = !!(source.server && source.username && source.password);
-        if (!credentials && (source.server || source.username || source.password)) { return null; }
-        if (!credentials && !source.metadataKey && !source.criticsKey && !source.listLabel) { return null; }
-        return source;
-    }
-
-    function fetchAssignedSource(done, failed) {
-        withProof('provisioning', function (body) {
-            BuroNetwork.json({
-                url: ENDPOINTS.provisioningClaim,
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
-            }, function (payload) {
-                done(usableAssignedSource(payload && payload.source));
-            }, function (error) {
-                /* 204 chega aqui como corpo vazio em alguns runtimes: nada para
-                   aplicar nao e falha. */
-                if (error && (error.status === 204 || error.status === 404)) { done(null); return; }
-                failed({ code: (error && error.code) || 'PROVISIONING_FAILED',
-                    status: (error && error.status) || 0 });
-            });
-        }, failed);
-    }
-
-    /*
-      Confirma que a lista foi aplicada, e o servidor apaga o que guardou.
-
-      Separado da busca de proposito: uma entrega que se perde — a TV desligada
-      no meio, a rede caindo — precisa poder ser tentada de novo na proxima
-      abertura. Confirmar na entrega deixaria o cliente sem lista e sem como
-      pedir de novo.
-
-      `errorCode` conta ao painel o que deu errado, para quem vendeu poder
-      corrigir o endereco em vez de o cliente ficar sem saber por que nao
-      funcionou.
-    */
-    function confirmAssignedSource(errorCode, done, failed) {
-        withProof('provisioning', function (body) {
-            if (errorCode) { body.errorCode = String(errorCode).slice(0, 60); }
-            BuroNetwork.json({
-                url: ENDPOINTS.provisioningConfirm,
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body)
-            }, function () { if (done) { done(); } },
-            function (error) {
-                if (failed) {
-                    failed({ code: (error && error.code) || 'PROVISIONING_FAILED' });
-                }
-            });
-        }, failed || function () {});
-    }
-
     function register(done, failed) {
         withProof('register', function (body, nonce) {
             call(ENDPOINTS.register, body, nonce, done, failed);
@@ -414,16 +327,12 @@ var BuroLicense = (function () {
         register: register,
         validate: validate,
         redeem: redeem,
-        fetchAssignedSource: fetchAssignedSource,
-        confirmAssignedSource: confirmAssignedSource,
         keyInfo: keyInfo,
         snapshot: snapshot,
         decide: decide,
         deviceId: deviceId,
         STATES: STATES,
         clearForTesting: clearForTesting,
-        useServerKeyForTesting: useServerKeyForTesting,
-        /* Exposto para teste: a regra decide se a lista de alguem e substituida. */
-        usableAssignedSourceForTesting: usableAssignedSource
+        useServerKeyForTesting: useServerKeyForTesting
     };
 }());

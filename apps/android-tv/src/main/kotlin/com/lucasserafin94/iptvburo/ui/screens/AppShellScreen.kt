@@ -713,7 +713,7 @@ fun AppShellScreen(
                             onOpenSource = onOpenSource,
                             webServices =
                                 if (state.canUseWebServices) {
-                                    com.lucasserafin94.iptvburo.domain.model.WebServices.all
+                                    com.lucasserafin94.iptvburo.domain.model.WebServices.offered
                                 } else {
                                     emptyList()
                                 },

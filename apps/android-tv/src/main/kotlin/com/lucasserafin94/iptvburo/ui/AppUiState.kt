@@ -950,9 +950,9 @@ data class AppUiState(
                 viewer = if (activeProfile?.isKids == false) ViewerKind.ADULT else ViewerKind.KIDS,
             )
 
-    /** Whether this profile may turn web services on at all. No profile yet counts as no. */
+    /** Whether there is any web service to show this profile. */
     val canUseWebServices: Boolean
-        get() = activeProfile?.isKids == false
+        get() = visibleWebServices.isNotEmpty()
 
     /**
      * [channels] narrowed and ordered by [catalogueFilter].

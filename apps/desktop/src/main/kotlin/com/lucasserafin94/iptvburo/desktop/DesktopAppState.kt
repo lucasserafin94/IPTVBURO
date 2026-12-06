@@ -25,7 +25,6 @@ import com.lucasserafin94.iptvburo.desktop.data.CatalogueRepository
 import com.lucasserafin94.iptvburo.desktop.data.InMemoryCatalogRepository
 import com.lucasserafin94.iptvburo.desktop.data.XmltvGuideSource
 import com.lucasserafin94.iptvburo.desktop.license.DeviceFingerprint
-import com.lucasserafin94.iptvburo.desktop.license.ProvisioningClient
 import com.lucasserafin94.iptvburo.desktop.data.MusicLibraryLoader
 import com.lucasserafin94.iptvburo.desktop.data.RemotePlaylistProtocol
 import com.lucasserafin94.iptvburo.desktop.data.RemotePlaylistSource
@@ -228,8 +227,6 @@ class DesktopAppState(
     private val photoStore: ProfilePhotoStore = ProfilePhotoStore(),
     /** The guide for playlists that name one in `url-tvg`. Xtream brings its own. */
     private val xmltvGuideSource: XmltvGuideSource = XmltvGuideSource(),
-    /** Collects a connection a reseller set up for this machine. Usually finds nothing. */
-    private val provisioningClient: ProvisioningClient = ProvisioningClient(DeviceFingerprint),
     private val musicLoader: MusicLibraryLoader = MusicLibraryLoader(),
     private val playCountStore: MusicPlayCountStore = MusicPlayCountStore(),
     /**
@@ -653,9 +650,9 @@ class DesktopAppState(
     val visibleWebServices: List<WebServiceBrand>
         get() = WebServicePolicy.availableServices(viewerKind)
 
-    /** Whether this profile may turn web services on at all. No profile yet counts as no. */
+    /** Whether there is any web service to show this profile. */
     val canUseWebServices: Boolean
-        get() = activeProfile?.isKids == false
+        get() = visibleWebServices.isNotEmpty()
 
     /**
      * Turns a web service on or off for the active profile.
@@ -1361,7 +1358,7 @@ class DesktopAppState(
     private var webServiceAfterSetup: String? = null
 
     fun chooseWebServiceAfterSetup(serviceId: String?) {
-        webServiceAfterSetup = serviceId?.takeIf { WebServices.byId(it) != null }
+        webServiceAfterSetup = serviceId?.takeIf { id -> WebServices.offered.any { it.id == id } }
     }
 
     private fun openWebServiceChosenAtSetup() {
@@ -1375,7 +1372,7 @@ class DesktopAppState(
         avatarIndex: Int,
         serviceId: String,
     ) {
-        val brand = WebServices.byId(serviceId) ?: return
+        val brand = WebServices.offered.firstOrNull { it.id == serviceId } ?: return
         val profile =
             DesktopProfile(
                 id = UUID.randomUUID().toString(),
@@ -7369,85 +7366,6 @@ class DesktopAppState(
      */
     var guideUnavailable by mutableStateOf(false)
         private set
-
-    /**
-     * Set when an operator's connection was collected and saved this launch.
-     *
-     * Only so the onboarding screen can say the list is already there rather than asking the
-     * viewer to type one in.
-     */
-    var provisionedSourceLabel by mutableStateOf<String?>(null)
-        private set
-
-    /**
-     * Collects a connection a reseller set up for this machine, and saves it as a new source.
-     *
-     * Runs once at startup. Almost every launch finds nothing — that is every machine no operator
-     * has ever configured — so it must be silent and must not delay the window.
-     *
-     * **Added, never substituted.** Whatever the viewer already had stays exactly where it was:
-     * this arrives from outside the machine, and a remote action that deletes someone's own
-     * playlists is not one this app performs. The new source becomes the selected one, which is
-     * what the customer who just asked for help is expecting to see.
-     */
-    suspend fun collectProvisionedSource() {
-        val source =
-            try {
-                withContext(Dispatchers.IO) { provisioningClient.claim() }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (failure: Exception) {
-                // Nothing was asked for and nothing is broken; the app opens as usual.
-                return
-            } ?: return
-
-        try {
-            // A delivery need not carry a connection at all. A seller whose customer already has a
-            // working list may send only a TMDb key, or only a new name for it, and demanding the
-            // address and password again just to hand over a key is what was reported.
-            val server = source.server
-            val username = source.username
-            val password = source.password
-            val entry =
-                if (server != null && username != null && password != null) {
-                    // The name the seller chose, or the host when they chose none.
-                    sourceLibrary
-                        .create(
-                            source.listLabel?.takeIf(String::isNotBlank)
-                                ?: String(server).hostLabel(),
-                        ).also { created ->
-                            withContext(Dispatchers.IO) {
-                                sourceLibrary.store(created.id).save(server, username, password)
-                            }
-                        }
-                } else {
-                    null
-                }
-            // The metadata keys, when the seller set those up too. Applied only when sent: an
-            // absent key means "leave alone", so replacing a provider address that went down
-            // cannot wipe a key the viewer configured themselves.
-            source.metadataKey?.let { key -> userStore.setMetadataApiKey(String(key)) }
-            source.criticsKey?.let { key -> userStore.setCriticScoresApiKey(String(key)) }
-            // Only when a list actually arrived. The onboarding screen says "a sua lista ja esta
-            // aqui", which would be a lie for a delivery that carried only a key.
-            entry?.let { created -> provisionedSourceLabel = created.label }
-            // Only once it is actually saved. Confirming at the moment of delivery would leave a
-            // customer whose app closed in between with no list and no way to ask again.
-            withContext(Dispatchers.IO) { provisioningClient.confirmApplied() }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (failure: Exception) {
-            // Reported so the seller sees it in their panel: their customer can only say that it
-            // did not work, and the wrong password they typed is visible only on their side.
-            withContext(Dispatchers.IO) {
-                runCatching { provisioningClient.reportFailure("apply_failed") }
-            }
-        } finally {
-            // The credentials are in the protected store now, or the attempt failed; either way
-            // they have no reason to stay in this process's memory.
-            source.clear()
-        }
-    }
 
     /**
      * A name for the list, taken from the address.

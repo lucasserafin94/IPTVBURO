@@ -11417,157 +11417,6 @@ var BuroApp = (function () {
         }, failure);
     }
 
-    /*
-      A lista que o vendedor configurou no painel, aplicada na abertura.
-
-      Quem vende IPTV vende para gente que nao consegue cadastrar um servidor
-      Xtream no controle remoto. O cliente le o codigo do aparelho na tela de
-      Licenca e manda por mensagem; quem vendeu preenche no painel; na proxima
-      abertura a lista esta aqui.
-
-      Silencioso quando nao ha nada — o caso comum de toda abertura — e
-      silencioso tambem quando falha: a pessoa nao pediu isto e uma mensagem de
-      erro sobre um provisionamento que ela nem sabe que existe seria ruido. O
-      que falhou vai para o painel, onde ha quem possa corrigir.
-
-      So aplica quando nao ha fonte nenhuma. Uma TV que ja tem lista configurada
-      — pela propria pessoa ou por um provisionamento anterior — nao pode ter a
-      escolha dela trocada por baixo.
-    */
-    /*
-      A lista que quem vendeu enviou, acrescentada as que ja existem.
-
-      Antes isto desistia assim que houvesse qualquer fonte, para nao trocar a
-      lista de quem tinha configurado a propria. A intencao estava certa e o
-      efeito era outro: uma vez que o cliente tinha lista, quem vendeu nao
-      conseguia mais mandar nenhuma — nem a segunda assinatura que ele acabara de
-      comprar, nem a substituta de um endereco que caiu.
-
-      Agora ela entra ao lado. O que continua valendo, e e o que importa, e que
-      nada do cliente e apagado: a escolha dele permanece na lista de fontes, e
-      so a fonte selecionada muda. Uma entrega que apagasse a lista de alguem
-      seria pior do que uma que nao chega.
-    */
-    function applyAssignedSource() {
-        BuroLicense.fetchAssignedSource(function (assigned) {
-            if (!assigned) { return; }
-            /*
-              Uma entrega pode nao trazer conexao nenhuma: so uma chave, so um
-              nome, para um cliente cuja lista ja funciona. Exigir servidor,
-              usuario e senha de novo so para entregar uma chave foi o que quem
-              vende relatou. Sem conexao nao ha o que autenticar nem gravar:
-              aplica as chaves e confirma, senao o painel fica mostrando pendente
-              uma entrega que ja foi aplicada.
-            */
-            if (!assigned.server || !assigned.username || !assigned.password) {
-                applyAssignedKeys(assigned);
-                render();
-                BuroLicense.confirmAssignedSource(null);
-                return;
-            }
-            connectAssignedXtream(assigned);
-        }, function () { /* Sem rede, sem provisionamento: tenta na proxima. */ });
-    }
-
-    /*
-      Valida antes de gravar, pelo mesmo caminho de quem digita no formulario.
-
-      Autenticar primeiro importa aqui mais do que ali: quem digitou esta olhando
-      para a tela e ve o erro, enquanto isto acontece sozinho. Uma credencial
-      errada gravada em silencio daria ao cliente um aplicativo que abre e nao
-      mostra nada, sem pista do motivo.
-    */
-    function connectAssignedXtream(assigned) {
-        var secret;
-        var source;
-        try {
-            secret = BuroXtream.credentials({
-                server: assigned.server, username: assigned.username, password: assigned.password
-            });
-            source = BuroDomain.createSourceMetadata({ name: assignedSourceName(assigned), type: 'XTREAM' });
-        } catch (invalid) {
-            BuroLicense.confirmAssignedSource('bad_credentials');
-            return;
-        }
-        BuroXtream.authenticate(secret, function (account) {
-            rememberPlaylistExpiry(account);
-            BuroStorage.secureSave(source.id, secret, function () {
-                loadAssignedCategorySets(secret, source, ['LIVE', 'MOVIE', 'SERIES'], [], assigned);
-            }, function () { BuroLicense.confirmAssignedSource('store_failed'); });
-        }, function (error) {
-            /* O painel precisa saber que o endereco nao respondeu: e quem
-               vendeu que consegue trocar por outro. */
-            BuroLicense.confirmAssignedSource((error && error.code) || 'auth_failed');
-        });
-    }
-
-    /* O nome da fonte vem do endereco, sem a credencial: e o que a pessoa vera
-       na lista de fontes, e nao pode virar um lugar onde a senha aparece. */
-    function assignedSourceName(assigned) {
-        var host;
-        /* O nome que quem vendeu escolheu vale mais do que o endereco: o
-           endereco e como o servidor se chama, nao como o cliente comprou. */
-        if (assigned.listLabel) { return String(assigned.listLabel).substring(0, 40); }
-        host = String(assigned.server || '').replace(/^https?:\/\//i, '').split(/[/:?]/)[0];
-        return (host || 'IPTV').substring(0, 40);
-    }
-
-    function loadAssignedCategorySets(secret, source, remaining, collected, assigned) {
-        var contentType;
-        if (!remaining.length) { persistAssignedSource(source, collected, assigned); return; }
-        contentType = remaining.shift();
-        BuroXtream.loadCategories(secret, contentType, function (categories) {
-            categories.forEach(function (category) { category.sourceId = source.id; });
-            loadAssignedCategorySets(secret, source, remaining, collected.concat(categories), assigned);
-        }, function () {
-            /* Um tipo de conteudo que o provedor nao oferece nao invalida os
-               outros: segue com o que deu. */
-            loadAssignedCategorySets(secret, source, remaining, collected, assigned);
-        });
-    }
-
-    /*
-      Grava e segue, sem trocar a tela.
-
-      Diferente de `persistSource`, que navega para Fontes e mostra um aviso:
-      aquilo responde a um gesto de quem estava configurando. Aqui a pessoa esta
-      abrindo o aplicativo, e a resposta certa e a lista simplesmente estar la.
-    */
-    function persistAssignedSource(source, categories, assigned) {
-        BuroStorage.replaceSourceCatalogue(source, categories, [], true, function () {
-            state.sources.push(source);
-            state.categories = state.categories.concat(categories);
-            assignSourceToProfile(source);
-            state.activeSource = source;
-            applyAssignedKeys(assigned);
-            /* So agora o servidor pode apagar o que guardou: ate aqui, uma falha
-               ainda poderia ser tentada de novo na proxima abertura. */
-            BuroLicense.confirmAssignedSource(null);
-            startXtreamHydration(source, true);
-            render();
-        }, function () { BuroLicense.confirmAssignedSource('store_failed'); });
-    }
-
-    /*
-      As chaves de metadados que vieram no mesmo pacote.
-
-      Pelo mesmo motivo da lista: quem nao consegue cadastrar um servidor tambem
-      nao vai criar conta no TMDb. Sao opcionais, e uma chave recusada nao
-      impede a lista de funcionar — o cliente fica sem capa, nao sem canal.
-
-      Nunca sobrescreve uma chave que a pessoa ja escolheu: quem configurou a
-      propria conta fez uma escolha, e ela vale mais do que a nossa.
-    */
-    function applyAssignedKeys(assigned) {
-        var profileId = state.activeProfile && state.activeProfile.id;
-        if (assigned.metadataKey && !BuroTmdb.keyForProfile(profileId)) {
-            BuroTmdb.save('shared', profileId, assigned.metadataKey, function () {}, function () {});
-        }
-        if (assigned.criticsKey && !BuroCritics.configured()) {
-            BuroCritics.save(assigned.criticsKey, function () {}, function () {});
-        }
-    }
-
     function connectXtream(source) {
         var secret;
         try {
@@ -14523,18 +14372,10 @@ var BuroApp = (function () {
             */
             BuroLicense.validate(function () {
                 if (state.ready) { render(); }
-                /* Depois da licenca, e nao antes: o provisionamento so faz
-                   sentido para um aparelho que o servidor ja conhece, e e o
-                   registro que o apresenta. */
-                applyAssignedSource();
             }, function (error) {
                 if (!error || error.status !== 404) { return; }
                 BuroLicense.register(function () {
                     if (state.ready) { render(); }
-                    /* Um aparelho recem-registrado e justamente o caso de quem
-                       acabou de comprar: e a primeira abertura que vai buscar a
-                       lista que o vendedor deixou pronta. */
-                    applyAssignedSource();
                 }, function () {
                     /*
                       Silencioso de propósito: o app abre normalmente e a tela
@@ -14603,7 +14444,6 @@ var BuroApp = (function () {
         _ratingsSection: ratingsSection,
         _downloadChipHtml: downloadChipHtml,
         _refreshChipHtml: refreshChipHtml,
-        _applyAssignedSource: applyAssignedSource,
         /* So para os testes: poe o foco num alvo pelo `data-action`, para
            exercitar o D-pad a partir de onde a pessoa realmente esta. */
         _focusAction: function (action) { refreshFocus(action, null); },

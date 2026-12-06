@@ -80,7 +80,6 @@ function loadApp(deviceId) {
     /* O identificador que o servidor conhece. Substituído aqui porque o real
        depende do registro da televisão, que não existe num teste. */
     window.BuroLicense.deviceId = function () { return deviceId; };
-    window.BuroLicense.fetchAssignedSource = function (done) { done(null); };
     window.BuroApp.init();
     return window;
 }

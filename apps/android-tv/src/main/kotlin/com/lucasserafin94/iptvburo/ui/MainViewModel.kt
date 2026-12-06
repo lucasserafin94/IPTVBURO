@@ -636,8 +636,6 @@ class MainViewModel @Inject constructor(
         mutableState.update { it.copy(pendingUnlock = null, parentalMessage = null) }
     }
 
-    private var assignedPlaylistJob: Job? = null
-
     private fun checkLicense() {
         licenseJob?.cancel()
         val knownDevice = mutableState.value.deviceId
@@ -651,75 +649,7 @@ class MainViewModel @Inject constructor(
                         deviceId = status.deviceId.takeIf(String::isNotBlank),
                     )
                 }
-                if (status.allowsUse) applyAssignedPlaylistIfAny()
             }
-    }
-
-    /**
-     * Applies the playlist the seller assigned to this device from the admin panel, if any.
-     *
-     * Fire-and-forget by design: this is the automatic side of provisioning, running once per
-     * successful licence check, and nothing about the ordinary boot path may depend on it. A
-     * seller who never used the panel gets a 204/null on every launch, which is indistinguishable
-     * from a network hiccup and equally uninteresting — so failures here are logged, not surfaced.
-     */
-    private fun applyAssignedPlaylistIfAny() {
-        // An import takes minutes and the licence can be checked again meanwhile. The source only
-        // exists once it finishes, so a second run would not see it and would import it twice.
-        if (assignedPlaylistJob?.isActive == true) return
-        assignedPlaylistJob = viewModelScope.launch {
-            runCatching {
-                val assigned = withContext(ioDispatcher) { licenseService.fetchAssignedPlaylist() }
-                    ?: return@runCatching
-                // A delivery need not carry a connection at all: a seller whose customer already
-                // has a working list may send only an API key, or only a name for it. Demanding
-                // the address and password again just to hand over a key is what was reported.
-                val serverUrl = assigned.serverUrl
-                val username = assigned.username
-                val password = assigned.password
-                if (serverUrl != null && username != null && password != null) {
-                    val alreadyApplied =
-                        withContext(ioDispatcher) {
-                            catalogRepository.hasXtreamSource(
-                                serverUrl = serverUrl,
-                                username = username,
-                                password = password,
-                            )
-                        }
-                    if (!alreadyApplied) {
-                        catalogRepository.importXtream(
-                            XtreamImportRequest(
-                                // The name the seller chose, or the standing one when they chose
-                                // none — never blank, which would leave an unnameable row.
-                                displayName = assigned.listLabel ?: PROVISIONED_SOURCE_NAME,
-                                serverUrl = serverUrl,
-                                username = username,
-                                password = password,
-                            ),
-                        )
-                    }
-                }
-                // Never overwrites a key the customer already pasted in themselves: the seller's
-                // key is a convenience for someone who has not configured one, not a takeover of a
-                // choice the customer already made.
-                withContext(ioDispatcher) {
-                    assigned.metadataKey
-                        ?.takeIf { metadataKeyStore.readShared() == null }
-                        ?.let(metadataKeyStore::saveShared)
-                    assigned.criticsKey
-                        ?.takeIf { metadataKeyStore.readCritics() == null }
-                        ?.let(metadataKeyStore::saveCritics)
-                }
-                withContext(ioDispatcher) { licenseService.confirmAssignedPlaylist() }
-            }.onFailure { error ->
-                logger.error(TAG, "Applying the seller-assigned playlist failed", error)
-                runCatching {
-                    withContext(ioDispatcher) {
-                        licenseService.confirmAssignedPlaylist(failureCode = "apply_failed")
-                    }
-                }
-            }
-        }
     }
 
     fun acceptLegalNotice() {
@@ -5859,9 +5789,6 @@ class MainViewModel @Inject constructor(
          * still typing.
          */
         const val MIN_INSPECTABLE_KEY = 6
-
-        /** Display name for a source the seller assigned remotely, never typed by the customer. */
-        const val PROVISIONED_SOURCE_NAME = "IPTV BURO"
 
         /**
          * How many home titles get a real synopsis fetched.

@@ -109,7 +109,17 @@ object WebServices {
             capabilities = setOf(WebServiceCapability.EMBEDDED_PAGE, WebServiceCapability.ACCOUNT_HISTORY),
         )
 
+    /**
+     * Every service a past version offered. Kept so a sign-in saved by that version can still be
+     * found and erased; being listed here does not put a service on any screen.
+     */
     val all: List<WebServiceBrand> = listOf(GODORAMA, NO_PRIVADO)
+
+    /**
+     * The services the app offers: none. BURO is a player for sources the user brings, and ships
+     * with no content service of its own (ADR-015).
+     */
+    val offered: List<WebServiceBrand> = emptyList()
 
     fun byId(id: String?): WebServiceBrand? = all.firstOrNull { brand -> brand.id == id }
 }
@@ -136,6 +146,12 @@ object WebServicePolicy {
     fun isOfferedTo(
         brand: WebServiceBrand,
         viewer: ViewerKind,
+    ): Boolean = brand in WebServices.offered && allowsAge(brand, viewer)
+
+    /** The age half of [isOfferedTo], whatever the catalogue holds. */
+    fun allowsAge(
+        brand: WebServiceBrand,
+        viewer: ViewerKind,
     ): Boolean = brand.minimumAge == 0 || viewer == ViewerKind.ADULT
 
     /**
@@ -152,8 +168,7 @@ object WebServicePolicy {
         WebServices.all.filter { brand -> brand.id in enabledIds && isOfferedTo(brand, viewer) }
 
     /**
-     * The services this viewer has, with nothing to turn on: GoDorama is simply there, as a tab,
-     * for every profile it is offered to.
+     * The services this viewer has, with nothing to turn on.
      */
     fun availableServices(viewer: ViewerKind): List<WebServiceBrand> =
         WebServices.all.filter { brand -> isOfferedTo(brand, viewer) }
