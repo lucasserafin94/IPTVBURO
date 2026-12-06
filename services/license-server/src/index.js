@@ -121,6 +121,8 @@ const DEVICE_PROOF_CLEANUP_LIMIT = 100;
 
 /** Public requests are intentionally tiny; reject oversized bodies before parsing or signing. */
 const MAX_DEVICE_API_BODY_BYTES = 32 * 1024;
+/** One exchange may carry MAX_PUSH_RECORDS records, and 200 ordinary favourites pass 50 KB. */
+const MAX_SYNC_EXCHANGE_BODY_BYTES = 1024 * 1024;
 const MAX_FORM_BODY_BYTES = 64 * 1024;
 const MAX_STRIPE_WEBHOOK_BODY_BYTES = 512 * 1024;
 
@@ -1005,7 +1007,10 @@ async function handleProvisioningConfirm(request, env) {
  */
 async function handleSync(pathname, request, env) {
   if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
-  const body = await readJson(request);
+  const body = await readJson(
+    request,
+    pathname === '/v1/sync/exchange' ? MAX_SYNC_EXCHANGE_BODY_BYTES : MAX_DEVICE_API_BODY_BYTES,
+  );
   const now = new Date();
   const proof = await authorizeExistingDevice(body ?? {}, 'sync', env, now);
   if (!proof.ok) return json({ error: proof.error }, proof.status);
@@ -1383,8 +1388,11 @@ async function handleGooglePlayPurchase(request, env) {
       inspected.purchaseTokenHash,
     ),
     env.DB.prepare(
+      // The app presents the same purchase again when it restores one. Time a key or the
+      // administrator added since then is the customer's, and must survive that.
       `UPDATE devices
-       SET status = 'ACTIVE', purchased_at = ?, expires_at = ?,
+       SET status = 'ACTIVE', purchased_at = ?,
+           expires_at = CASE WHEN status = 'ACTIVE' AND expires_at > ? THEN expires_at ELSE ? END,
            stripe_session_id = NULL, google_purchase_token_hash = ?, updated_at = ?
        WHERE device_id = ? AND public_key IS NOT NULL
          AND (purchased_at IS NULL OR ? >= purchased_at OR google_purchase_token_hash = ?)
@@ -1394,6 +1402,7 @@ async function handleGooglePlayPurchase(request, env) {
          )`,
     ).bind(
       completedAt,
+      expiresAtText,
       expiresAtText,
       inspected.purchaseTokenHash,
       timestamp,
@@ -1704,6 +1713,37 @@ async function grantPersistedGooglePurchase(
   timestamp,
 ) {
   await env.DB.batch([
+    // Before the ledger row changes, because a purchase is credited once: when it stops being
+    // pending. Crediting it again on every run reactivated devices the administrator had revoked
+    // and took back time added by a key or by hand.
+    env.DB.prepare(
+      `UPDATE devices
+       SET status = 'ACTIVE', purchased_at = ?,
+           expires_at = CASE WHEN status = 'ACTIVE' AND expires_at > ? THEN expires_at ELSE ? END,
+           stripe_session_id = NULL, google_purchase_token_hash = ?, updated_at = ?
+       WHERE device_id = ? AND public_key IS NOT NULL
+         AND (purchased_at IS NULL OR ? >= purchased_at OR google_purchase_token_hash = ?)
+         AND EXISTS (
+           SELECT 1 FROM google_play_purchases
+           WHERE purchase_token_hash = ? AND status = 'PENDING'
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM events
+           WHERE device_id = ? AND kind = 'revoked' AND created_at >= ?
+         )`,
+    ).bind(
+      completedAt,
+      expiresAt,
+      expiresAt,
+      purchase.purchase_token_hash,
+      timestamp,
+      purchase.device_id,
+      completedAt,
+      purchase.purchase_token_hash,
+      purchase.purchase_token_hash,
+      purchase.device_id,
+      completedAt,
+    ),
     env.DB.prepare(
       `UPDATE google_play_purchases
        SET status = 'PURCHASED', acknowledgement_state = ?, purchase_completed_at = ?,
@@ -1715,21 +1755,6 @@ async function grantPersistedGooglePurchase(
       expiresAt,
       timestamp,
       timestamp,
-      purchase.purchase_token_hash,
-    ),
-    env.DB.prepare(
-      `UPDATE devices
-       SET status = 'ACTIVE', purchased_at = ?, expires_at = ?, stripe_session_id = NULL,
-           google_purchase_token_hash = ?, updated_at = ?
-       WHERE device_id = ? AND public_key IS NOT NULL
-         AND (purchased_at IS NULL OR ? >= purchased_at OR google_purchase_token_hash = ?)`,
-    ).bind(
-      completedAt,
-      expiresAt,
-      purchase.purchase_token_hash,
-      timestamp,
-      purchase.device_id,
-      completedAt,
       purchase.purchase_token_hash,
     ),
     env.DB.prepare(
@@ -3149,11 +3174,11 @@ async function recordEvent(env, deviceId, kind, detail, now) {
     .run();
 }
 
-async function readJson(request) {
+async function readJson(request, maximumBytes = MAX_DEVICE_API_BODY_BYTES) {
   try {
     const contentType = String(request.headers.get('content-type') ?? '').toLowerCase();
     if (!contentType.startsWith('application/json')) return {};
-    const text = await readTextWithinLimit(request, MAX_DEVICE_API_BODY_BYTES);
+    const text = await readTextWithinLimit(request, maximumBytes);
     if (text === null) return {};
     const parsed = JSON.parse(text);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
@@ -3215,7 +3240,7 @@ async function enforceRouteRateLimit(request, env, url) {
   if (!actor) return null;
 
   try {
-    const result = await limiter.limit({ key: `${rateLimitBucketFor(url.pathname)}:${actor}` });
+    const result = await limiter.limit({ key: `${rateLimitBucketFor(url.pathname)}:${rateLimitActor(actor)}` });
     if (result?.success !== false) return null;
     return json({ error: 'rate_limited' }, 429, { 'retry-after': '60' });
   } catch (error) {
@@ -3224,6 +3249,28 @@ async function enforceRouteRateLimit(request, env, url) {
     console.error('rate limiter failed', error?.name);
     return null;
   }
+}
+
+/**
+ * Who an address belongs to, for counting requests.
+ *
+ * An IPv6 customer is handed a whole /64 and may use any address in it, so counting each address
+ * apart gave one machine as many attempts at a pairing code as it cared to take. IPv4, also when
+ * written inside an IPv6 address, counts whole.
+ */
+function rateLimitActor(address) {
+  const text = address.trim().toLowerCase();
+  if (!text.includes(':')) return text;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(text);
+  if (mapped) return mapped[1];
+  const [head, tail] = text.split('::');
+  const groups = head ? head.split(':') : [];
+  if (tail !== undefined) {
+    const after = tail ? tail.split(':') : [];
+    while (groups.length + after.length < 8) groups.push('0');
+    groups.push(...after);
+  }
+  return `${groups.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, '')).join(':')}::/64`;
 }
 
 /**

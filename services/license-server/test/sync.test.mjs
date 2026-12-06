@@ -174,6 +174,18 @@ test('the newer edit wins, whichever arrives last, and a deletion does not come 
   env.DB.close();
 });
 
+test('a full push of ordinary favourites is accepted, and other sync calls stay small', async () => {
+  const env = createEnv();
+  const { phone, tv } = await pairedHousehold(env);
+  const data = JSON.stringify({ t: 'fav', profile: 'Ana', title: 'x'.repeat(120), identityKey: 'y'.repeat(60) });
+  const records = Array.from({ length: MAX_PUSH_RECORDS }, (_, index) => record(`fav-${String(index).padStart(8, '0')}`, 1_000, data));
+  assert.ok(JSON.stringify(records).length > 32 * 1024);
+  assert.equal((await call(env, phone, '/v1/sync/exchange', { records })).status, 200);
+  assert.equal((await call(env, tv, '/v1/sync/exchange', { since: 0 })).body.records.length, MAX_PUSH_RECORDS);
+  assert.equal((await call(env, phone, '/v1/sync/status', { records })).status, 400);
+  env.DB.close();
+});
+
 test('a device only fetches what changed since it last asked', async () => {
   const env = createEnv();
   const { phone, tv } = await pairedHousehold(env);

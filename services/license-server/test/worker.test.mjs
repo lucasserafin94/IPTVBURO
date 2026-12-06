@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import worker, { reconcileGooglePlayPurchases } from '../src/index.js';
+import { grantDevice, revokeDevice } from '../src/admin.js';
 import { LICENSE_PRODUCT } from '../src/checkout.js';
 import { purchaseTokenHash } from '../src/google-play.js';
 import { generateKeyPair, generateEcdsaKeyPair } from '../src/signing.js';
@@ -745,6 +746,90 @@ test('Google Play is verified server-side, consumed and restored only to the sam
       count(env, "SELECT COUNT(*) AS n FROM events WHERE kind = 'google_play_refunded'"),
       1,
     );
+  } finally {
+    env.DB.close();
+  }
+});
+
+/** Google answering for one purchase; [play.state] is what it currently says about it. */
+function mockGooglePlay(t, env, accountId, play) {
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    const target = String(url);
+    if (target === 'https://oauth2.googleapis.com/token') {
+      return Response.json({ access_token: 'worker-integration-access-token' });
+    }
+    if (target.endsWith(':consume')) return new Response('', { status: 200 });
+    return Response.json({
+      productLineItem: [{
+        productId: env.GOOGLE_PLAY_PRODUCT_ID,
+        productOfferDetails: {
+          purchaseOptionId: env.GOOGLE_PLAY_PURCHASE_OPTION_ID,
+          quantity: 1,
+          refundableQuantity: 1,
+          consumptionState: 'CONSUMPTION_STATE_YET_TO_BE_CONSUMED',
+        },
+      }],
+      purchaseStateContext: { purchaseState: play.state },
+      obfuscatedExternalAccountId: accountId,
+      ...(play.state === 'PURCHASED' ? { purchaseCompletionTime: '2026-08-10T08:00:00Z' } : {}),
+      acknowledgementState: 'ACKNOWLEDGEMENT_STATE_PENDING',
+    });
+  });
+}
+
+test('the hourly Google Play check neither undoes a revocation nor takes back added time', async (t) => {
+  const env = environment();
+  const token = 'opaque-play-token-hourly-check-0001';
+  const accountId = 'e'.repeat(64);
+  mockGooglePlay(t, env, accountId, { state: 'PURCHASED' });
+  const present = async () => worker.fetch(
+    postJson('/v1/google-play/purchase', await googlePlayProofBody(deviceIdentityA, token, accountId)),
+    env,
+  );
+  const device = () => row(env, 'SELECT status, expires_at FROM devices WHERE device_id = ?', DEVICE_A);
+  const hourly = () => reconcileGooglePlayPurchases(env, 50, new Date('2026-08-11T00:00:00Z'));
+  try {
+    await registerDevice(env, deviceIdentityA);
+    assert.equal((await present()).status, 200);
+    assert.equal(device().expires_at, '2028-08-09T08:00:00.000Z');
+
+    await grantDevice(DEVICE_A, 365, 'support', env);
+    assert.equal(device().expires_at, '2029-08-09T08:00:00.000Z');
+    await hourly();
+    assert.equal(device().expires_at, '2029-08-09T08:00:00.000Z', 'the hourly check took back a grant');
+    // The app restoring its own purchase must not either.
+    assert.equal((await present()).status, 200);
+    assert.equal(device().expires_at, '2029-08-09T08:00:00.000Z', 'restoring took back a grant');
+
+    await revokeDevice(DEVICE_A, 'abuse', env);
+    await hourly();
+    assert.equal(device().status, 'REVOKED', 'the hourly check reactivated a revoked device');
+  } finally {
+    env.DB.close();
+  }
+});
+
+test('a pending Google Play purchase is credited by the hourly check once it completes', async (t) => {
+  const env = environment();
+  const token = 'opaque-play-token-pending-then-paid-0001';
+  const accountId = 'f'.repeat(64);
+  const play = { state: 'PENDING' };
+  mockGooglePlay(t, env, accountId, play);
+  try {
+    await registerDevice(env, deviceIdentityA);
+    const pending = await worker.fetch(
+      postJson('/v1/google-play/purchase', await googlePlayProofBody(deviceIdentityA, token, accountId)),
+      env,
+    );
+    assert.equal(pending.status, 202);
+    play.state = 'PURCHASED';
+    assert.deepEqual(
+      await reconcileGooglePlayPurchases(env, 50, new Date('2026-08-11T00:00:00Z')),
+      { checked: 1, changed: 1 },
+    );
+    const device = row(env, 'SELECT status, expires_at FROM devices WHERE device_id = ?', DEVICE_A);
+    assert.deepEqual({ ...device }, { status: 'ACTIVE', expires_at: '2028-08-09T08:00:00.000Z' });
+    assert.equal(count(env, "SELECT COUNT(*) AS n FROM events WHERE kind = 'google_play_purchased'"), 1);
   } finally {
     env.DB.close();
   }

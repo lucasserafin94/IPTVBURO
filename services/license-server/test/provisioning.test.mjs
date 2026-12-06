@@ -550,6 +550,30 @@ test('uma chave enviada depois não apaga a lista que o aparelho já recebeu', a
   assert.equal(status.username, CREDENTIAL.username);
   assert.equal(status.listLabel, 'Plano Familia');
   assert.equal(status.metadataKey, true);
+  /* E o que o painel mostra é o que o aparelho recebe: a lista ainda não tinha sido
+     buscada, e mandar a chave não pode trocá-la por uma chave sozinha. */
+  assert.deepEqual(await claimProvisioning(DEVICE, env), {
+    ...CREDENTIAL, listLabel: 'Plano Familia', metadataKey: 'chave-tmdb-sintetica',
+  });
+  env.DB.close();
+});
+
+test('o que o aparelho já confirmou não é mandado outra vez junto com uma chave', async () => {
+  const env = createEnv();
+  await saveProvisioning(DEVICE, CREDENTIAL, 'dono@exemplo', env);
+  await claimProvisioning(DEVICE, env);
+  await confirmProvisioning(DEVICE, env);
+  await saveProvisioning(DEVICE, { metadataKey: 'chave-tmdb-sintetica' }, 'dono@exemplo', env);
+  assert.deepEqual(await claimProvisioning(DEVICE, env), { metadataKey: 'chave-tmdb-sintetica' });
+  env.DB.close();
+});
+
+test('um endereço novo substitui o que ainda estava pendente', async () => {
+  const env = createEnv();
+  const replacement = { server: 'http://novo.exemplo:8080', username: 'outro', password: 'outra-senha' };
+  await saveProvisioning(DEVICE, { ...CREDENTIAL, metadataKey: 'chave-tmdb-sintetica' }, 'dono@exemplo', env);
+  await saveProvisioning(DEVICE, replacement, 'dono@exemplo', env);
+  assert.deepEqual(await claimProvisioning(DEVICE, env), { ...replacement, metadataKey: 'chave-tmdb-sintetica' });
   env.DB.close();
 });
 

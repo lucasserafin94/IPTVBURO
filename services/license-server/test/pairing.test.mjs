@@ -387,6 +387,26 @@ test('each row gets its own nonce', async () => {
   assert.notEqual(first.payload, second.payload);
 });
 
+test('addresses of one IPv6 /64 are counted as one guesser', async () => {
+  const env = createEnv();
+  const bucketFor = async (address) => {
+    let seen;
+    const limited = { ...env, REGISTRATION_RATE_LIMITER: { limit: async ({ key }) => { seen = key; return { success: false }; } } };
+    const request = form('/pair', { lang: 'pt', code: '123456', value: 'chave-sintetica' });
+    request.headers.set('cf-connecting-ip', address);
+    assert.equal((await worker.fetch(request, limited)).status, 429);
+    return seen;
+  };
+  const home = await bucketFor('2001:db8:0:12::1');
+  assert.equal(await bucketFor('2001:db8:0:12:ffff:1:2:3'), home);
+  assert.equal(await bucketFor('2001:0DB8:0000:0012::abcd'), home, 'the same network written out');
+  assert.equal(await bucketFor('2001:db8::12:0:0:0:9'), home, 'the same network shortened elsewhere');
+  assert.notEqual(await bucketFor('2001:db8:0:13::1'), home);
+  assert.notEqual(await bucketFor('192.0.2.10'), await bucketFor('192.0.2.11'));
+  assert.equal(await bucketFor('::ffff:192.0.2.10'), await bucketFor('192.0.2.10'));
+  env.DB.close();
+});
+
 test('the web form is rate limited like the app, in one shared bucket', async () => {
   const env = createEnv();
   const keys = [];
