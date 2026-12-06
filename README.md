@@ -61,7 +61,7 @@ Legenda: ✅ concluído · 🧪 em teste · 🚧 em implementação · 🧭 plan
 | Download de VOD | 🧪 Windows funcional; Android pendente. Diverge do GDD 6 por [ADR-008](docs/adr/ADR-008-UNRESTRICTED-VOD-DOWNLOAD.md) |
 | Multiview (até 4 canais) | 🧪 Implementado no Windows |
 | Licenciamento e site de ativação | 🧪 App exibe código e QR; site apresenta o produto e encaminha a compra ao Worker/Stripe. Validação de compra real ainda pendente |
-| Atualização no Windows | ✅ O botão consulta sempre `serafinnike-create/IPTVBURO` e só aceita MSI mais novo, assinado e com SHA-256 do GitHub |
+| Atualização no Windows | ✅ O botão consulta sempre `lucasserafin94/IPTVBURO` e só aceita MSI mais novo, assinado e com SHA-256 do GitHub |
 | Android mobile | 🧪 Mesma build adaptativa instalada em Android 15 |
 | Windows | 🧪 Compose Desktop, player compatível e MSI local aprovados |
 | Continuidade de reprodução por perfil | 🧪 Android e Windows implementados; migração Android validada em aparelho físico |
@@ -108,16 +108,18 @@ As duas aplicações passam a compartilhar a numeração, e estão na mesma pág
 versão. O Android continua em prévia: o APK é de depuração e não é uma versão de
 loja.
 
-**➜ [Página da versão v3.3.0](https://github.com/serafinnike-create/IPTVBURO/releases/tag/v3.3.0)**
-· [todas as versões](https://github.com/serafinnike-create/IPTVBURO/releases)
+**➜ [Página da versão v4.5.0](https://github.com/lucasserafin94/IPTVBURO/releases/tag/v4.5.0)**
+· [todas as versões](https://github.com/lucasserafin94/IPTVBURO/releases)
 
 | Plataforma | Baixar |
 |---|---|
-| Windows 10/11 (64 bits) | [`IPTV-BURO-v3.3.0-windows-x64.msi`](https://github.com/serafinnike-create/IPTVBURO/releases/download/v3.3.0/IPTV-BURO-v3.3.0-windows-x64.msi) — sem assinatura, veja a nota abaixo |
-| Android / Android TV (prévia) | [`IPTV-BURO-v3.0.1-android-debug.apk`](https://github.com/serafinnike-create/IPTVBURO/releases/download/v3.0.1/IPTV-BURO-v3.0.1-android-debug.apk) |
+| Windows 10/11 (64 bits) | [`IPTV-BURO-v4.5.0-windows-x64-unsigned.msi`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-windows-x64-unsigned.msi) — sem assinatura, veja a nota abaixo |
+| Android / Android TV (prévia) | [`IPTV-BURO-v4.5.0-android-debug.apk`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-android-debug.apk) |
+| macOS, Apple Silicon | [`IPTV-BURO-v4.5.0-macos-arm64-unsigned.dmg`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-macos-arm64-unsigned.dmg) — sem assinatura |
+| macOS, Intel | [`IPTV-BURO-v4.5.0-macos-x64-unsigned.dmg`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-macos-x64-unsigned.dmg) — sem assinatura |
 
-O [`SHA256SUMS.txt`](https://github.com/serafinnike-create/IPTVBURO/releases/download/v3.3.0/SHA256SUMS.txt)
-da mesma página permite conferir os dois arquivos.
+O [`SHA256SUMS.txt`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/SHA256SUMS.txt)
+da mesma página permite conferir os arquivos.
 
 > [!NOTE]
 > O MSI **não é assinado**, então o Windows pode mostrar um aviso de "Editor

@@ -82,7 +82,7 @@ janela do IPTV BURO e recebe controles reais de volume, seek, velocidade e tela
 cheia.
 
 `Verificar atualização` faz uma consulta sem cache a cada clique aos releases de
-`serafinnike-create/IPTVBURO`, aceita apenas uma versão semanticamente mais nova
+`lucasserafin94/IPTVBURO`, aceita apenas uma versão semanticamente mais nova
 e um MSI publicado nesse mesmo repositório, exige o digest `sha256:` do asset,
 verifica o arquivo local e só então abre o instalador.
 

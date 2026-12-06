@@ -5,7 +5,7 @@
     {
       "id": "android-tv",
       "status": "TESTING",
-      "version": "4.4.1",
+      "version": "4.5.0",
       "build": "PASSING",
       "hardware": "TV_PENDING",
       "notes": [
@@ -17,7 +17,7 @@
     {
       "id": "android-mobile",
       "status": "TESTING",
-      "version": "4.4.1",
+      "version": "4.5.0",
       "build": "PASSING",
       "hardware": "PARTIAL",
       "notes": [
@@ -55,7 +55,7 @@
     {
       "id": "samsung-tizen",
       "status": "HARDWARE_VALIDATION",
-      "version": "4.4.1-preview",
+      "version": "4.5.0-preview",
       "build": "PASSING",
       "hardware": "NOT_VALIDATED",
       "notes": [
@@ -99,13 +99,13 @@
     {
       "id": "windows",
       "status": "TESTING",
-      "version": "4.4.1",
+      "version": "4.5.0",
       "build": "PARTIAL",
       "hardware": "PARTIAL",
       "notes": [
         "597 desktop tests pass; clean app image contains 875 files and passed the privacy audit",
         "Public MSI is blocked until Authenticode certificate and timestamp secrets are configured",
-        "Updater checks serafinnike-create/IPTVBURO without cache and validates GitHub SHA-256",
+        "Updater checks lucasserafin94/IPTVBURO without cache and validates GitHub SHA-256",
         "Bundled VLC 3.0.23 supports H.264, H.265/HEVC, AAC, MP4, MKV and HLS",
         "Clean-account install and update remain release gates"
       ]

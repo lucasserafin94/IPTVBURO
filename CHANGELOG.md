@@ -2,6 +2,37 @@
 
 Todas as mudanças relevantes do IPTV BURO serão registradas neste arquivo.
 
+## [4.5.0] - 2026-12-07 (Windows, macOS, Android)
+
+### Corrigido
+
+- **Atualização pelo app (Windows e macOS)**: deixou de funcionar quando o repositório
+  mudou de conta no GitHub. O app agora o reconhece mesmo que mude de nome ou de dono.
+  Quem está na 4.4.1 ou anterior precisa baixar esta versão uma vez pelo GitHub.
+- **Windows e macOS**
+  - Favoritos, lembretes e listas de música grandes deixavam de ser salvos.
+  - Cada perfil abre a própria lista, ao trocar de perfil e ao iniciar o app.
+  - Busca, Descobrir e links compartilhados respeitam o perfil Kids e a senha.
+  - Criar um perfil com um nome já usado apagava o perfil antigo.
+  - Uma lista removida voltava ao reabrir o app.
+  - Portais Stalker paravam de conectar depois de reiniciar. Os salvos antes desta
+    versão precisam ser cadastrados de novo.
+  - A reconexão depois de uma queda de internet usa todas as tentativas.
+  - Sair da conta do GoDorama apaga o login deste computador.
+- **Android**
+  - Editar um perfil apagava os favoritos, o progresso e os lembretes dele.
+  - O coração durante um episódio fechava o app.
+  - Na TV, o controle remoto traz de volta os controles do player.
+  - O perfil Kids e a senha valem em todas as telas; remover um bloqueio pede a senha.
+  - Links compartilhados abrem o título mesmo com o app fechado.
+  - O volume do player não é mais aplicado duas vezes.
+  - Importar uma lista grande não trava mais favoritos e progresso.
+  - "Juntar todas as listas" foi escondido, porque deixava o catálogo vazio.
+- **Favoritos entre aparelhos**: listas com muitos favoritos sincronizam, e uma queda no
+  meio do envio ou um relógio atrasado não desfazem mais mudanças.
+- **Listas M3U**: canais em servidores com `_` no nome, endereços com espaço e acentos em
+  codificação antiga são importados.
+
 ## [4.4.1] - 2026-11-23 (Windows, macOS, Android)
 
 ### Corrigido
