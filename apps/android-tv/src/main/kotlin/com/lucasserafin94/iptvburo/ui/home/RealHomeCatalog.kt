@@ -248,7 +248,7 @@ object RealHomeCatalog {
             }
             releaseRail(currentYear, currentReleases, labels)?.let(::add)
             releaseRail(currentYear - 1, previousReleases, labels)?.let(::add)
-            val newlyAdded = remaining.filter { it.categoryName == "Adicionado recentemente" }
+            val newlyAdded = remaining.filter(ChannelUi::isRecentlyAdded)
             val newlyAddedClassics = newlyAdded.filter { (it.year ?: currentYear) <= currentYear - 15 }.take(12)
             newlyAddedClassics.takeIf(List<ChannelUi>::isNotEmpty)?.let { items ->
                 add(
@@ -264,7 +264,7 @@ object RealHomeCatalog {
                 remaining.removeAll(items.toSet())
             }
             remaining
-                .filter { it.categoryName == "Adicionado recentemente" }
+                .filter(ChannelUi::isRecentlyAdded)
                 .take(12)
                 .takeIf(List<ChannelUi>::isNotEmpty)
                 ?.let { items ->
@@ -444,7 +444,7 @@ object RealHomeCatalog {
                 when {
                     categoryName?.startsWith("Lançamento") == true ->
                         "Uma seleção do ano real de lançamento, pronta para abrir na sua ficha completa."
-                    categoryName == "Adicionado recentemente" ->
+                    isRecentlyAdded ->
                         "Chegou recentemente à sua fonte. Abra para ver sinopse, elenco e reprodução."
                     else -> "Abra os detalhes para ver sinopse, elenco e opções de reprodução."
                 },

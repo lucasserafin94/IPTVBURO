@@ -22,8 +22,8 @@ class RealHomeCatalogTest {
                         item("release-hero", year, "Lançamento $year", 8.1),
                         item("release-row", year, "Lançamento $year", 7.8),
                         item("previous", year - 1, "Lançamento ${year - 1}", 7.3),
-                        item("classic", year - 25, "Adicionado recentemente", 8.4),
-                        item("recent", year - 2, "Adicionado recentemente", 6.9),
+                        item("classic", year - 25, "Recently added", 8.4).copy(isRecentlyAdded = true),
+                        item("recent", year - 2, "Kürzlich hinzugefügt", 6.9).copy(isRecentlyAdded = true),
                         item("series", year - 3, "Série", 8.8, CatalogContentType.SERIES),
                     ),
             )

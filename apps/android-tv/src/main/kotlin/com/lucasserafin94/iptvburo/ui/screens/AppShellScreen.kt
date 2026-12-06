@@ -168,6 +168,7 @@ import com.lucasserafin94.iptvburo.ui.ProviderShelfUi
 import com.lucasserafin94.iptvburo.ui.SubscriptionTitleUi
 import com.lucasserafin94.iptvburo.ui.SubscriptionsKindUi
 import com.lucasserafin94.iptvburo.ui.StalkerFailureUi
+import com.lucasserafin94.iptvburo.ui.MERGE_SOURCES_AVAILABLE
 import com.lucasserafin94.iptvburo.ui.XtreamImportStageUi
 import com.lucasserafin94.iptvburo.ui.WatchHistoryUi
 import com.lucasserafin94.iptvburo.data.diagnostics.ConnectionTester
@@ -1102,7 +1103,9 @@ fun AppShellScreen(
     // not open until the PIN is answered.
     state.pendingUnlock?.let { pending ->
         ParentalUnlockDialog(
-            categoryName = pending.categoryName,
+            // The adult rule covers no single category, so it goes by the name of its own switch.
+            categoryName = pending.categoryName.ifBlank { stringResource(R.string.parental_lock_adult) },
+            removesLock = pending.removesLock,
             wrong = state.parentalMessage == ParentalMessage.WRONG_PIN,
             onSubmit = onSubmitParentalPin,
             onDismiss = onDismissParentalPrompt,
@@ -1954,7 +1957,7 @@ private fun SourcesContent(
             } else {
                 // Only with more than one list: with a single one there is nothing to merge, and
                 // the switch would be a question about nothing.
-                if (sources.size > 1) {
+                if (MERGE_SOURCES_AVAILABLE && sources.size > 1) {
                     Column(modifier = Modifier.padding(bottom = 14.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),

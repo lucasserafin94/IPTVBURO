@@ -14,6 +14,8 @@
     <string name="parental_locked">Locked category</string>
     <string name="parental_unlock">enter the PIN to open it</string>
     <string name="parental_unlock_confirm">Open</string>
+    <string name="parental_remove_lock">enter the PIN to remove this lock</string>
+    <string name="parental_remove_lock_confirm">Remove lock</string>
 
     <!-- Subtitles. -->
     <string name="subtitles_title">Subtitles</string>

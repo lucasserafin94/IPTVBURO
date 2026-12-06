@@ -44,6 +44,7 @@ import com.lucasserafin94.iptvburo.data.diagnostics.ConnectionTester
 import com.lucasserafin94.iptvburo.data.repository.DownloadRateReporter
 import com.lucasserafin94.iptvburo.data.repository.LiveProgram
 import com.lucasserafin94.iptvburo.data.repository.CatalogCursor
+import com.lucasserafin94.iptvburo.data.repository.CatalogPage
 import com.lucasserafin94.iptvburo.data.repository.BuroProfile
 import com.lucasserafin94.iptvburo.data.repository.ProfileType
 import com.lucasserafin94.iptvburo.data.reminders.ReminderScheduling
@@ -119,6 +120,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
@@ -268,8 +270,9 @@ class MainViewModel @Inject constructor(
         // somebody who is browsing would empty the screen they are looking at.
         viewModelScope.launch {
             sourceMergeSettings.mergeEverySource.collect { enabled ->
-                mergeEverySource = enabled
-                mutableState.update { it.copy(mergeEverySource = enabled) }
+                val merging = enabled && MERGE_SOURCES_AVAILABLE
+                mergeEverySource = merging
+                mutableState.update { it.copy(mergeEverySource = merging) }
             }
         }
         observeOnboarding()
@@ -349,6 +352,20 @@ class MainViewModel @Inject constructor(
             catalogueGuardPreferences.hasPin.collect { hasPin ->
                 mutableState.update { it.copy(hasParentalPin = hasPin) }
             }
+        }
+        viewModelScope.launch {
+            combine(
+                catalogueGuardPreferences.parentalLock,
+                catalogueGuardPreferences.hasPin,
+            ) { lock, hasPin -> lock.takeIf { hasPin } }
+                .distinctUntilChanged()
+                // The first value is what the lists were built with; only a change dates them.
+                .drop(1)
+                .collect {
+                    if (mutableState.value.activeProfile == null) return@collect
+                    reloadHome()
+                    mutableState.value.searchQuery.takeIf(String::isNotBlank)?.let(::search)
+                }
         }
     }
 
@@ -511,11 +528,45 @@ class MainViewModel @Inject constructor(
         categoryId: String,
         locked: Boolean,
     ) {
-        viewModelScope.launch { catalogueGuardPreferences.setCategoryLocked(categoryId, locked) }
+        viewModelScope.launch {
+            val name =
+                mutableState.value.allCategories.firstOrNull { it.id == categoryId }?.name.orEmpty()
+            changeLock(PendingUnlockUi(categoryId, name, removesLock = true), tightens = locked) {
+                catalogueGuardPreferences.setCategoryLocked(categoryId, locked)
+            }
+        }
     }
 
     fun setLockAdultCategories(locked: Boolean) {
-        viewModelScope.launch { catalogueGuardPreferences.setLockAdultCategories(locked) }
+        viewModelScope.launch {
+            changeLock(PendingUnlockUi(null, "", removesLock = true), tightens = locked) {
+                catalogueGuardPreferences.setLockAdultCategories(locked)
+            }
+        }
+    }
+
+    /**
+     * Applies [change] at once when it [tightens] the lock, and behind the PIN when it loosens it.
+     *
+     * Without that the lock was a formality: whoever wanted past it switched it off in settings.
+     */
+    private suspend fun changeLock(
+        prompt: PendingUnlockUi,
+        tightens: Boolean,
+        change: suspend () -> Unit,
+    ) {
+        if (tightens || !catalogueGuardPreferences.hasPin.first()) change() else askForPin(prompt, change)
+    }
+
+    /** What the right PIN goes on to do; null opens the category the prompt names. */
+    private var afterPin: (suspend () -> Unit)? = null
+
+    private fun askForPin(
+        prompt: PendingUnlockUi,
+        onAccepted: (suspend () -> Unit)? = null,
+    ) {
+        afterPin = onAccepted
+        mutableState.update { it.copy(pendingUnlock = prompt, parentalMessage = null) }
     }
 
     /** Sets or changes the PIN. Reports the reason rather than failing silently. */
@@ -549,7 +600,7 @@ class MainViewModel @Inject constructor(
     }
 
     /**
-     * Answers the PIN prompt. A right answer opens the category that was waiting on it.
+     * Answers the PIN prompt. A right answer does what was waiting on it.
      *
      * The unlock lasts for this attempt only — it is not remembered — because a lock that stays
      * open after one use is a lock that is open whenever the child picks the device up next.
@@ -558,8 +609,11 @@ class MainViewModel @Inject constructor(
         val pending = mutableState.value.pendingUnlock ?: return
         viewModelScope.launch {
             if (catalogueGuardPreferences.checkPin(pin)) {
-                mutableState.update {
-                    it.copy(pendingUnlock = null, parentalMessage = null)
+                val accepted = afterPin
+                dismissParentalPrompt()
+                if (accepted != null) {
+                    accepted()
+                    return@launch
                 }
                 // Rebuilt from the pending prompt rather than held as a CategoryUi: only the id
                 // and name decide where it opens, and the count and artwork would be stale.
@@ -578,8 +632,11 @@ class MainViewModel @Inject constructor(
     }
 
     fun dismissParentalPrompt() {
+        afterPin = null
         mutableState.update { it.copy(pendingUnlock = null, parentalMessage = null) }
     }
+
+    private var assignedPlaylistJob: Job? = null
 
     private fun checkLicense() {
         licenseJob?.cancel()
@@ -607,7 +664,10 @@ class MainViewModel @Inject constructor(
      * from a network hiccup and equally uninteresting — so failures here are logged, not surfaced.
      */
     private fun applyAssignedPlaylistIfAny() {
-        viewModelScope.launch {
+        // An import takes minutes and the licence can be checked again meanwhile. The source only
+        // exists once it finishes, so a second run would not see it and would import it twice.
+        if (assignedPlaylistJob?.isActive == true) return
+        assignedPlaylistJob = viewModelScope.launch {
             runCatching {
                 val assigned = withContext(ioDispatcher) { licenseService.fetchAssignedPlaylist() }
                     ?: return@runCatching
@@ -793,12 +853,12 @@ class MainViewModel @Inject constructor(
                     }
                 val visible =
                     found
+                        .visibleToViewer()
                         // Blank rather than the category *id*, which is what was passed here: the
                         // field is a display name, and a UUID was being printed under every
                         // result. The search screen labels rows by kind instead, and nothing else
                         // reads this for a search result.
                         .map { channel -> channel.toCatalogUi("") }
-                        .filterKidsContentIfNeeded(mutableState.value.activeProfile)
                 mutableState.update { state ->
                     // Ignore an answer for a query the user has already moved on from.
                     if (state.searchQuery.trim() != clean) {
@@ -1219,8 +1279,7 @@ class MainViewModel @Inject constructor(
                 withContext(ioDispatcher) {
                     runCatching { catalogRepository.getChannel(channelId) }.getOrNull()
                 } ?: return@launch
-            // The category is only a label on the details header; opening does not need it.
-            openChannel(channel.toCatalogUi(""))
+            openIfAllowed(channel)
         }
     }
 
@@ -1321,8 +1380,10 @@ class MainViewModel @Inject constructor(
                     }
 
                 if (match == null) {
-                    // Kept pending: the catalogue may still be importing, and a later refresh can
-                    // resolve the same link without the user tapping it again.
+                    // Kept pending only while there is no catalogue yet: the first import can then
+                    // resolve the same link without the user tapping it again. Once there is one,
+                    // keeping it would repeat the notice each time the home is rebuilt.
+                    if (mutableState.value.sources.isNotEmpty()) pendingSharedTitle = null
                     mutableState.update {
                         it.copy(
                             isResolvingSharedTitle = false,
@@ -1336,7 +1397,7 @@ class MainViewModel @Inject constructor(
                 mutableState.update {
                     it.copy(isResolvingSharedTitle = false, sharedTitleMissing = false)
                 }
-                openChannel(match.toCatalogUi(""))
+                openIfAllowed(match)
             }
     }
 
@@ -1722,12 +1783,7 @@ class MainViewModel @Inject constructor(
             state.hasParentalPin &&
             state.parentalLock.requiresPin(category.id, category.name)
         ) {
-            mutableState.update {
-                it.copy(
-                    pendingUnlock = PendingUnlockUi(category.id, category.name),
-                    parentalMessage = null,
-                )
-            }
+            askForPin(PendingUnlockUi(category.id, category.name))
             return
         }
         val categoriesContent = mutableState.value.content as? AppContent.Categories ?: return
@@ -2045,18 +2101,25 @@ class MainViewModel @Inject constructor(
         if (channelId.isBlank()) return
         val profileId = mutableState.value.activeProfile?.id ?: return
         val currentlyFavorite = channelId in mutableState.value.favoriteIds
-        viewModelScope.launch {
-            userLibraryRepository.toggleFavorite(profileId, channelId, currentlyFavorite)
-            requestFavoriteSync()
-        }
+        toggleFavorite(profileId, channelId, currentlyFavorite)
     }
 
     fun toggleChannelFavorite(channel: ChannelUi) {
         val profileId = mutableState.value.activeProfile?.id ?: return
         val currentlyFavorite = channel.id in mutableState.value.favoriteIds
+        toggleFavorite(profileId, channel.id, currentlyFavorite)
+    }
+
+    /** Caught: the row can have gone with its playlist, and the database then refuses the favourite. */
+    private fun toggleFavorite(
+        profileId: String,
+        channelId: String,
+        currentlyFavorite: Boolean,
+    ) {
         viewModelScope.launch {
-            userLibraryRepository.toggleFavorite(profileId, channel.id, currentlyFavorite)
-            requestFavoriteSync()
+            runCatching { userLibraryRepository.toggleFavorite(profileId, channelId, currentlyFavorite) }
+                .onSuccess { requestFavoriteSync() }
+                .onFailure { error -> logger.error(TAG, "Could not change a favourite", error) }
         }
     }
 
@@ -2617,8 +2680,8 @@ class MainViewModel @Inject constructor(
             }.onSuccess { page ->
                 val channels =
                     page.items
+                        .visibleToViewer()
                         .map { channel -> channel.toCatalogUi(channel.categoryId?.let(channelCategoryNames::get).orEmpty()) }
-                        .filterKidsContentIfNeeded(mutableState.value.activeProfile)
                 mutableState.update { state -> state.copy(channels = channels) }
                 channels.firstOrNull()?.let { first -> focusGuideChannel(first) }
             }
@@ -2928,18 +2991,23 @@ class MainViewModel @Inject constructor(
             // in the top bar was inert. It rebuilds the rails, the continue-watching list and the
             // service shelves — everything the home is made of.
             AppContent.Home -> {
-                val active = mutableState.value.activeProfile
-                val sources = mutableState.value.sources
-                loadHomeItems(
-                    sources.firstOrNull { source -> source.id == active?.sourceId }?.id
-                        ?: sources.firstOrNull { source -> source.type == SourceType.XTREAM }?.id
-                        ?: sources.firstOrNull()?.id,
-                )
-                loadContinueWatching(active?.id)
+                reloadHome()
                 loadSubscriptionShelves(force = true)
             }
             else -> Unit
         }
+    }
+
+    /** Rebuilds the rails and the continue-watching list for whoever is watching. */
+    private fun reloadHome() {
+        val active = mutableState.value.activeProfile
+        val sources = mutableState.value.sources
+        loadHomeItems(
+            sources.firstOrNull { source -> source.id == active?.sourceId }?.id
+                ?: sources.firstOrNull { source -> source.type == SourceType.XTREAM }?.id
+                ?: sources.firstOrNull()?.id,
+        )
+        loadContinueWatching(active?.id)
     }
 
     fun goBack(): Boolean {
@@ -3000,6 +3068,8 @@ class MainViewModel @Inject constructor(
             else -> cancelCatalogWork()
         }
         if (current is AppContent.Player) {
+            // Closed on purpose, so the next launch must not reopen it.
+            rememberOrForgetPlaybackSession(previous)
             loadContinueWatching(mutableState.value.activeProfile?.id)
         }
         return true
@@ -3886,6 +3956,18 @@ class MainViewModel @Inject constructor(
         }
     }
 
+    private suspend fun loadPage(
+        content: AppContent.Channels,
+        cursor: CatalogCursor?,
+    ): CatalogPage =
+        catalogRepository.loadChannelsPageAfter(
+            sourceId = content.sourceId,
+            categoryId = content.categoryId,
+            contentType = content.contentType,
+            cursor = cursor,
+            limit = PAGE_SIZE,
+        )
+
     private fun loadChannelsPage(
         content: AppContent.Channels,
         cursor: CatalogCursor?,
@@ -3902,19 +3984,23 @@ class MainViewModel @Inject constructor(
         pageJob =
             viewModelScope.launch {
                 runCatching {
-                    catalogRepository.loadChannelsPageAfter(
-                        sourceId = content.sourceId,
-                        categoryId = content.categoryId,
-                        contentType = content.contentType,
-                        cursor = cursor,
-                        limit = PAGE_SIZE,
-                    )
-                }.onSuccess { page ->
+                    var page = loadPage(content, cursor)
+                    // "Every title" mixes categories, so what this viewer may not see is taken out
+                    // of it. A category opened on its own already answered for its lock.
+                    var items = if (content.categoryId == null) page.items.visibleToViewer() else page.items
+                    // A page with nothing left gives the screen nothing to scroll, and scrolling is
+                    // what asks for the next one.
+                    while (items.isEmpty() && content.categoryId == null && page.nextCursor != null) {
+                        page = loadPage(content, page.nextCursor)
+                        items = page.items.visibleToViewer()
+                    }
+                    page to items
+                }.onSuccess { (page, items) ->
                     if (mutableState.value.content != content) return@onSuccess
                     nextChannelCursor = page.nextCursor
                     mutableState.update { state ->
                         val incoming =
-                            page.items.map { channel ->
+                            items.map { channel ->
                                 // "Every title" (categoryId null) mixes rows from every category,
                                 // so each row's own category has to be resolved individually — the
                                 // fixed content.categoryName is "" there and would blank out both
@@ -3993,6 +4079,9 @@ class MainViewModel @Inject constructor(
                     logger.error(TAG, "Could not read onboarding state", error)
                     emit(false)
                 }
+                // Choosing a profile writes to the same store and repeated this value, which put
+                // the licence check — and the screen that waits for it — up again.
+                .distinctUntilChanged()
                 .collect { accepted ->
                     mutableState.update {
                         it.copy(
@@ -4205,31 +4294,25 @@ class MainViewModel @Inject constructor(
                     playbackProgressRepository.continueWatching(profileId, HOME_CONTINUE_LIMIT) to
                         playbackProgressRepository.history(profileId, HISTORY_LIMIT)
                 }
+            val stored = entries.mapNotNull { progress -> storedContentFor(progress)?.let { progress to it } }
+            val storedHistory =
+                historyEntries.mapNotNull { progress -> storedContentFor(progress)?.let { progress to it } }
+            val access = accessFor((stored + storedHistory).map { (_, channel) -> channel })
             val items =
-                entries.mapNotNull { progress ->
-                    val channel = storedContentFor(progress) ?: return@mapNotNull null
+                stored.filter { (_, channel) -> access(channel) == ViewerAccess.ALLOWED }.map { (progress, channel) ->
                     ContinueWatchingUi(
                         channel = channel.toCatalogUi(context.getString(R.string.home_rail_continue)),
                         progress = progress.progressPercent.toFloat().coerceIn(0f, 1f),
                     )
-                }.filter { item ->
-                    listOf(item.channel)
-                        .filterKidsContentIfNeeded(mutableState.value.activeProfile)
-                        .isNotEmpty()
                 }
             val history =
-                historyEntries.mapNotNull { progress ->
-                    val channel = storedContentFor(progress) ?: return@mapNotNull null
+                storedHistory.filter { (_, channel) -> access(channel) == ViewerAccess.ALLOWED }.map { (progress, channel) ->
                     WatchHistoryUi(
                         channel = channel.toCatalogUi(context.getString(R.string.my_buro_history)),
                         progress = progress.progressPercent.toFloat().coerceIn(0f, 1f),
                         completed = progress.completedAtEpochMillis != null,
                         lastWatchedAtEpochMillis = progress.lastWatchedAtEpochMillis,
                     )
-                }.filter { item ->
-                    listOf(item.channel)
-                        .filterKidsContentIfNeeded(mutableState.value.activeProfile)
-                        .isNotEmpty()
                 }
             if (mutableState.value.activeProfile?.id == profileId) {
                 mutableState.update { it.copy(continueWatching = items, watchHistory = history) }
@@ -4431,7 +4514,7 @@ class MainViewModel @Inject constructor(
                                 }
                         }.onFailure { error ->
                             logger.error(TAG, "Could not read the catalogue for Descobrir", error)
-                        }.getOrDefault(emptyList())
+                        }.getOrDefault(emptyList()).visibleToViewer()
                     }
 
                 // Category names, resolved once. A row carries only the id, and the genre is the
@@ -4799,7 +4882,7 @@ class MainViewModel @Inject constructor(
                 mutableState.update { it.copy(sharedTitleMissing = true) }
                 return@launch
             }
-            openChannel(match.toCatalogUi(""))
+            openIfAllowed(match)
         }
     }
 
@@ -4852,11 +4935,10 @@ class MainViewModel @Inject constructor(
         loadFavoritesJob = viewModelScope.launch {
             runCatching { userLibraryRepository.loadFavorites(profileId) }
                 .onSuccess { items ->
+                    val visible = items.visibleToViewer()
                     mutableState.update {
                         it.copy(
-                            favoriteItems =
-                                items.map { channel -> channel.toCatalogUi("Minha BURO") }
-                                    .filterKidsContentIfNeeded(it.activeProfile),
+                            favoriteItems = visible.map { channel -> channel.toCatalogUi("Minha BURO") },
                             isCatalogLoading = false,
                         )
                     }
@@ -5031,8 +5113,12 @@ class MainViewModel @Inject constructor(
                         limit = BOOT_BACKDROP_QUERY_LIMIT,
                     ).items
                 }
-            movies.await() + series.await()
+            (movies.await() + series.await()).visibleToViewer()
         }
+
+    /** Blank when the resources cannot answer, as in the unit tests: the name is not worth the home. */
+    private fun shelfName(resource: Int, vararg arguments: Any): String =
+        runCatching { context.getString(resource, *arguments) }.getOrDefault("")
 
     private fun loadHomeItems(sourceId: String?) {
         homeJob?.cancel()
@@ -5081,11 +5167,12 @@ class MainViewModel @Inject constructor(
                     val movies = moviesTask.await()
                     val series = seriesTask.await()
                     val activeProfile = mutableState.value.activeProfile
+                    val covers = (movies + series).visibleToViewer()
                     mutableState.update { state ->
                         state.copy(
                             bootBackdropUrls =
                                 if (activeProfile != null && !activeProfile.isKids) {
-                                    selectBootBackdropUrls((movies + series).map(Channel::logoUri))
+                                    selectBootBackdropUrls(covers.map(Channel::logoUri))
                                 } else {
                                     emptyList()
                                 },
@@ -5116,15 +5203,21 @@ class MainViewModel @Inject constructor(
                     releasesCurrent.filter { it.contentType == CatalogContentType.SERIES }
                 val releasesMovies =
                     releasesCurrent.filter { it.contentType != CatalogContentType.SERIES }
-                (
-                    releasesMovies.map { it to context.getString(R.string.home_rail_releases, currentYear) } +
-                        releasesSeries.map { it to context.getString(R.string.home_rail_series_releases, currentYear) } +
-                        releasesPrevious.map { it to context.getString(R.string.home_rail_releases, currentYear - 1) } +
-                        recent.map { it to context.getString(R.string.home_rail_recently_added) } +
-                        movies.map { it to context.getString(R.string.home_editorial_movie) } +
-                        series.map { it to context.getString(R.string.home_editorial_series) }
-                )
-                    .filter { (channel, _) -> channel.logoUri != null }
+                val recentIds = recent.mapTo(HashSet(), Channel::id)
+                val labelled =
+                    releasesMovies.map { it to shelfName(R.string.home_rail_releases, currentYear) } +
+                        releasesSeries.map { it to shelfName(R.string.home_rail_series_releases, currentYear) } +
+                        releasesPrevious.map { it to shelfName(R.string.home_rail_releases, currentYear - 1) } +
+                        recent.map { it to shelfName(R.string.home_rail_recently_added) } +
+                        movies.map { it to shelfName(R.string.home_editorial_movie) } +
+                        series.map { it to shelfName(R.string.home_editorial_series) }
+                // Judged on the rows, whose category is the provider's own: the label they are
+                // about to be given is the name of a shelf and says nothing about them.
+                val access = accessFor(labelled.map { (channel, _) -> channel })
+                labelled
+                    .filter { (channel, _) ->
+                        channel.logoUri != null && access(channel) == ViewerAccess.ALLOWED
+                    }
                     .distinctBy { (channel, _) -> channel.id }
                     .distinctBy { (channel, _) -> dailyCatalogTitleKey(channel.name) }
                     .sortedWith(
@@ -5134,19 +5227,15 @@ class MainViewModel @Inject constructor(
                     )
                     .map { (channel, editorialLabel) ->
                         channel.toCatalogUi(editorialLabel)
+                            .copy(isRecentlyAdded = channel.id in recentIds)
                     }
                 } }
             }
-            }.onSuccess { items ->
-                val visible = items.filterKidsContentIfNeeded(mutableState.value.activeProfile)
-                mutableState.update { state ->
-                    state.copy(
-                        homeItems = visible,
-                        // Artwork is what the home screen is mostly made of, so its arrival is the
-                        // honest end of start-up rather than the database opening.
-                        bootStage = BootStageUi.READY,
-                    )
-                }
+            }.onSuccess { visible ->
+                mutableState.update { state -> state.copy(homeItems = visible) }
+                // Artwork is what the home screen is mostly made of, so its arrival is the honest
+                // end of start-up rather than the database opening.
+                markBootReady()
                 // After READY, never before: a real synopsis is worth having but not worth holding
                 // the boot screen for, and the banner reads perfectly well until it arrives.
                 loadHeroSynopses(visible.take(HERO_SYNOPSIS_COUNT))
@@ -5388,6 +5477,13 @@ class MainViewModel @Inject constructor(
      * resuming somebody else's film under the current profile would file the progress wrongly too.
      */
     private fun restorePlaybackSession() {
+        if (restoredPlaybackSession) return
+        // Before the flag: the catalogue can be ready while the profile is still being read, and
+        // that pass must not use up the only attempt.
+        val profileId = mutableState.value.activeProfile?.id ?: return
+        // After it, whatever is decided below holds for the launch: the home is rebuilt on every
+        // refresh, and a player turned down now must not open on top of a later one.
+        restoredPlaybackSession = true
         // Only from an untouched home screen. Anywhere else means the viewer has already gone
         // somewhere themselves, and pulling them into a film they did not just ask for would be the
         // app overriding them.
@@ -5395,9 +5491,6 @@ class MainViewModel @Inject constructor(
         // A link tapped from a cold start is still resolving and is the more recent request, so it
         // wins: reopening the old player would land on top of the title they actually tapped.
         if (pendingSharedTitle != null) return
-        if (restoredPlaybackSession) return
-        restoredPlaybackSession = true
-        val profileId = mutableState.value.activeProfile?.id ?: return
         viewModelScope.launch {
             val session =
                 runCatching { playbackSessionPreferences.current() }
@@ -5412,9 +5505,9 @@ class MainViewModel @Inject constructor(
                 withContext(ioDispatcher) {
                     runCatching { catalogRepository.getChannel(session.channelId) }.getOrNull()
                 }
-            if (channel == null) {
-                // The row is gone — a replaced playlist, a deleted source. Nothing to reopen, and
-                // the stale session must not be tried again on every launch.
+            if (channel == null || accessFor(listOf(channel))(channel) != ViewerAccess.ALLOWED) {
+                // The row is gone — a replaced playlist, a deleted source — or is behind a lock
+                // that this did not come through. Nothing to reopen, and the stale session must not be tried again on every launch.
                 playbackSessionPreferences.clear()
                 return@launch
             }
@@ -5565,6 +5658,79 @@ class MainViewModel @Inject constructor(
             rating = rating,
             catchUpDays = catchUpDays,
         )
+
+    private enum class ViewerAccess {
+        ALLOWED,
+
+        /** In a category the parental lock covers. */
+        NEEDS_PIN,
+
+        /** Not for a Kids profile, whatever PIN is typed. */
+        BLOCKED,
+    }
+
+    /**
+     * What the active profile and the parental lock make of each of [channels].
+     *
+     * Decided on the catalogue row and its real category, resolved here by id. The lists that mix
+     * categories show a shelf name or nothing in place of it, and judging by that let a Kids
+     * profile see, and anybody reach past the PIN, whatever the title alone did not give away.
+     *
+     * The lock is read from the store rather than the screen state, which may not have it yet when
+     * the home is first built.
+     */
+    private suspend fun accessFor(channels: List<Channel>): (Channel) -> ViewerAccess {
+        val isKids = mutableState.value.activeProfile?.isKids == true
+        val lock =
+            catalogueGuardPreferences.parentalLock.first()
+                .takeIf { it.isConfigured && catalogueGuardPreferences.hasPin.first() }
+        if (channels.isEmpty() || (!isKids && lock == null)) return { ViewerAccess.ALLOWED }
+
+        val categoryNames =
+            try {
+                channels.map(Channel::sourceId).distinct()
+                    .flatMap { sourceId -> catalogRepository.observeCategories(sourceId, null).first() }
+                    .associate { category -> category.id to category.name }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                // Closed rather than open: an empty list is a smaller failure than the wrong one.
+                logger.error(TAG, "Could not read the categories the viewer is limited by", error)
+                return { ViewerAccess.BLOCKED }
+            }
+        return { channel ->
+            val categoryName = channel.categoryId?.let(categoryNames::get)
+            when {
+                isKids && !FamilyContentPolicy.isAllowedForKids(channel.name, listOf(categoryName)) ->
+                    ViewerAccess.BLOCKED
+                lock?.requiresPin(channel.categoryId, categoryName) == true -> ViewerAccess.NEEDS_PIN
+                else -> ViewerAccess.ALLOWED
+            }
+        }
+    }
+
+    private suspend fun List<Channel>.visibleToViewer(): List<Channel> {
+        val access = accessFor(this)
+        return filter { channel -> access(channel) == ViewerAccess.ALLOWED }
+    }
+
+    /**
+     * Opens a row that was looked up rather than picked from a list already filtered.
+     *
+     * The category is only a label on the details header, so it is left blank.
+     */
+    private suspend fun openIfAllowed(channel: Channel) {
+        when (accessFor(listOf(channel))(channel)) {
+            ViewerAccess.ALLOWED -> openChannel(channel.toCatalogUi(""))
+            ViewerAccess.NEEDS_PIN ->
+                askForPin(PendingUnlockUi(channel.categoryId, channel.name)) {
+                    openChannel(channel.toCatalogUi(""))
+                }
+            // The same answer as a title this catalogue does not have, which for this profile it
+            // does not.
+            ViewerAccess.BLOCKED -> mutableState.update { it.copy(sharedTitleMissing = true) }
+        }
+    }
 
     private fun List<ChannelUi>.filterKidsContentIfNeeded(profile: ProfileUi?): List<ChannelUi> =
         if (profile?.isKids == true) {

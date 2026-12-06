@@ -63,7 +63,32 @@ enum class ParentalMessage {
 data class PendingUnlockUi(
     val categoryId: String?,
     val categoryName: String,
+    /** Set when the PIN takes a lock off in settings, rather than opening something behind one. */
+    val removesLock: Boolean = false,
 )
+
+/**
+ * Whether the player can offer the heart for this.
+ *
+ * A favourite points at a catalogue row, and only some of what plays has one. Live television does
+ * but is not a title anyone returns to from a favourites list; a replay, an episode and a
+ * downloaded copy are made up for playback, and the database refuses a favourite of them.
+ */
+internal fun ChannelUi.canBeFavouriteFromPlayer(): Boolean =
+    contentType != CatalogContentType.LIVE &&
+        contentType != CatalogContentType.EPISODE &&
+        !id.startsWith("catchup:") &&
+        !id.startsWith("offline:")
+
+/**
+ * Whether several playlists can be browsed as one catalogue.
+ *
+ * Off: only the plain page query understands a merged catalogue. The categories, the counts and
+ * the paging the screens use do not, so with the switch on a playlist opened onto nothing, and the
+ * query itself needs window functions that SQLite only has from Android 11. While this is off the
+ * switch is not shown and a stored "on" counts as off.
+ */
+internal const val MERGE_SOURCES_AVAILABLE = false
 
 data class CategoryUi(
     val id: String?,
@@ -90,6 +115,8 @@ data class ChannelUi(
     val rating: Double? = null,
     /** Days of recordings the provider keeps for this live channel; null when it keeps none. */
     val catchUpDays: Int? = null,
+    /** Among the source's latest arrivals. A flag, because the shelf's name is translated. */
+    val isRecentlyAdded: Boolean = false,
 ) {
     override fun toString(): String =
         "ChannelUi(" +

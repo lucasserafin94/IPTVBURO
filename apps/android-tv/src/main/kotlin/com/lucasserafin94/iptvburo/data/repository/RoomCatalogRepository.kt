@@ -537,96 +537,85 @@ class RoomCatalogRepository @Inject constructor(
             }
         }
 
+        // Downloaded before opening the write transaction, as the Stalker import does. A slow panel
+        // used to hold the database's only writer for the whole download, so favourites and
+        // progress waited minutes to be saved. Kept on disk meanwhile: see [XtreamCatalogSpool].
         val counts = mutableMapOf<XtreamContentType, Int>()
         val importContext = currentCoroutineContext()
-        onProgress(XtreamImportStage.SAVING)
-        try {
-            importContext.ensureActive()
-            sourceConnectionStore.saveXtream(sourceId, credentials)
-            importContext.ensureActive()
-            database.runInTransaction(
-                Callable {
-                    sourceDao.upsertBlocking(
-                        SourceEntity(
-                            id = sourceId,
-                            displayName = displayName,
-                            type = SourceType.XTREAM.name,
-                            createdAtEpochMillis = importedAt,
-                            updatedAtEpochMillis = importedAt,
-                            channelCount = 0,
-                            preferredLiveExtension = preferredLiveExtension,
-                            subscriptionExpiresAtEpochSeconds = account.expiresAtEpochSeconds,
-                        ),
-                    )
-                    categoriesByProviderKey.values
-                        .chunked(INSERT_BATCH_SIZE)
-                        .forEach(categoryDao::upsertAllBlocking)
-
-                    val channelBatch = ArrayList<ChannelEntity>(INSERT_BATCH_SIZE)
-                    var totalItemCount = 0
-                    for (type in XtreamContentType.entries) {
+        XtreamCatalogSpool().use { spool ->
+            for (type in XtreamContentType.entries) {
+                importContext.ensureActive()
+                onProgress(
+                    when (type) {
+                        XtreamContentType.LIVE -> XtreamImportStage.LIVE
+                        XtreamContentType.MOVIE -> XtreamImportStage.MOVIES
+                        XtreamContentType.SERIES -> XtreamImportStage.SERIES
+                    },
+                )
+                val summary =
+                    xtreamClient.streamCatalog(credentials, type) { item ->
                         importContext.ensureActive()
-                        onProgress(
-                            when (type) {
-                                XtreamContentType.LIVE -> XtreamImportStage.LIVE
-                                XtreamContentType.MOVIE -> XtreamImportStage.MOVIES
-                                XtreamContentType.SERIES -> XtreamImportStage.SERIES
-                            },
+                        spool.add(item)
+                    }
+                skippedItemCount += summary.skippedItemCount
+                counts[type] = summary.itemCount
+            }
+            val totalItemCount = spool.size
+            require(totalItemCount > 0) { "The Xtream account returned an empty catalog." }
+
+            onProgress(XtreamImportStage.SAVING)
+            try {
+                importContext.ensureActive()
+                sourceConnectionStore.saveXtream(sourceId, credentials)
+                importContext.ensureActive()
+                database.runInTransaction(
+                    Callable {
+                        sourceDao.upsertBlocking(
+                            SourceEntity(
+                                id = sourceId,
+                                displayName = displayName,
+                                type = SourceType.XTREAM.name,
+                                createdAtEpochMillis = importedAt,
+                                updatedAtEpochMillis = importedAt,
+                                channelCount = totalItemCount,
+                                preferredLiveExtension = preferredLiveExtension,
+                                subscriptionExpiresAtEpochSeconds = account.expiresAtEpochSeconds,
+                            ),
                         )
-                        var sortOrder = 0
-                        val summary =
-                            xtreamClient.streamCatalog(credentials, type) { item ->
-                                importContext.ensureActive()
-                                channelBatch +=
+                        categoriesByProviderKey.values
+                            .chunked(INSERT_BATCH_SIZE)
+                            .forEach(categoryDao::upsertAllBlocking)
+                        val nextSortOrder = mutableMapOf<XtreamContentType, Int>()
+                        spool.forEachBatch(INSERT_BATCH_SIZE) { batch ->
+                            // Leaving here rolls the whole source back.
+                            importContext.ensureActive()
+                            channelDao.insertAllBlocking(
+                                batch.map { item ->
+                                    val contentType = item.contentType.toCatalogContentType()
+                                    val sortOrder = nextSortOrder[item.contentType] ?: 0
+                                    nextSortOrder[item.contentType] = sortOrder + 1
                                     item.toEntity(
                                         sourceId = sourceId,
-                                        sortOrder = sortOrder++,
+                                        sortOrder = sortOrder,
                                         categoryId =
                                             item.categoryIds.firstNotNullOfOrNull { providerCategoryId ->
                                                 categoriesByProviderKey[
-                                                    categoryKey(
-                                                        type.toCatalogContentType(),
-                                                        providerCategoryId,
-                                                    ),
+                                                    categoryKey(contentType, providerCategoryId),
                                                 ]?.id
                                             },
                                     )
-                                if (channelBatch.size == INSERT_BATCH_SIZE) {
-                                    channelDao.insertAllBlocking(channelBatch)
-                                    channelBatch.clear()
-                                }
-                            }
-                        if (channelBatch.isNotEmpty()) {
-                            channelDao.insertAllBlocking(channelBatch)
-                            channelBatch.clear()
+                                },
+                            )
                         }
-                        counts[type] = summary.itemCount
-                        skippedItemCount += summary.skippedItemCount
-                        totalItemCount += summary.itemCount
-                    }
-                    require(totalItemCount > 0) {
-                        "The Xtream account returned an empty catalog."
-                    }
-                    sourceDao.upsertBlocking(
-                        SourceEntity(
-                            id = sourceId,
-                            displayName = displayName,
-                            type = SourceType.XTREAM.name,
-                            createdAtEpochMillis = importedAt,
-                            updatedAtEpochMillis = importedAt,
-                            channelCount = totalItemCount,
-                            preferredLiveExtension = preferredLiveExtension,
-                            subscriptionExpiresAtEpochSeconds = account.expiresAtEpochSeconds,
-                        ),
-                    )
-                },
-            )
-        } catch (error: Exception) {
-            runCatching { sourceConnectionStore.remove(sourceId) }
-            if (error !is CancellationException) {
-                logger.error(TAG, "Xtream import failed during secure persistence", error)
+                    },
+                )
+            } catch (error: Exception) {
+                runCatching { sourceConnectionStore.remove(sourceId) }
+                if (error !is CancellationException) {
+                    logger.error(TAG, "Xtream import failed during secure persistence", error)
+                }
+                throw error
             }
-            throw error
         }
 
         val result =

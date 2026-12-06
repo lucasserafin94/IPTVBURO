@@ -1,10 +1,35 @@
 package com.lucasserafin94.iptvburo.ui.screens
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PlayerReconnectTest {
+    @Test
+    fun `a reconnect due behind another app waits for the viewer to come back`() = runTest {
+        val visible = CompletableDeferred<Unit>()
+        var reopened = false
+        launch {
+            reconnectWhenVisible(waitMillis = 1_000, awaitVisible = visible::await) { reopened = true }
+        }
+
+        advanceTimeBy(60_000)
+        assertFalse(reopened)
+
+        visible.complete(Unit)
+        runCurrent()
+        assertTrue(reopened)
+    }
+
     @Test
     fun `a dropped connection backs off and then gives up`() {
         val delays = (0 until RECONNECT_ATTEMPTS).map { attempt -> reconnectDelayMillis(2_001, null, attempt) }

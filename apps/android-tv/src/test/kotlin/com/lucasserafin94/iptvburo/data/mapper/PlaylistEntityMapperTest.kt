@@ -44,13 +44,14 @@ class PlaylistEntityMapperTest {
                 sourceId = "source-1",
                 channels = listOf(
                     channel(name = "HTTPS", streamUri = "https://media.example/live.m3u8"),
+                    channel(name = "Underscore", streamUri = "http://my_server.example:8080/live/1.ts"),
                     channel(name = "File", streamUri = "file:///sdcard/private.m3u8"),
                     channel(name = "Malformed", streamUri = "not a URL"),
                     channel(name = "Missing host", streamUri = "http:stream"),
                 ),
             )
 
-        assertEquals(listOf("HTTPS"), mapped.channels.map { it.name })
+        assertEquals(listOf("HTTPS", "Underscore"), mapped.channels.map { it.name })
         assertEquals(3, mapped.skippedChannelCount)
     }
 

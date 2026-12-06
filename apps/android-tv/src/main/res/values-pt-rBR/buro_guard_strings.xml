@@ -13,6 +13,8 @@
     <string name="parental_locked">Categoria bloqueada</string>
     <string name="parental_unlock">digite a senha para abrir</string>
     <string name="parental_unlock_confirm">Abrir</string>
+    <string name="parental_remove_lock">digite a senha para remover este bloqueio</string>
+    <string name="parental_remove_lock_confirm">Remover bloqueio</string>
 
     <string name="subtitles_title">Legendas</string>
     <string name="subtitles_hint">Vale para o próximo título que você abrir.</string>

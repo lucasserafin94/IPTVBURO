@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,11 +66,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -92,6 +95,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withStarted
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -235,11 +239,16 @@ fun PlayerScreen(
         )
     }
 
-    LaunchedEffect(player) {
-        // Matched to the slider's starting position rather than forced to 1f, so the control and
-        // what is actually audible agree from the first frame.
-        player.volume = playerVolume.coerceIn(0f, 1f)
+    // The volume keys move the same level behind this screen's back, so it is read again whenever
+    // it is about to be shown or dragged from.
+    val refreshVolume = {
+        if (!audioManager.isVolumeFixed) {
+            val maximum = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            playerVolume =
+                audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maximum.toFloat()
+        }
     }
+    LaunchedEffect(controlsVisible) { if (controlsVisible) refreshVolume() }
 
     // The clock behind the scrubber. Polled rather than observed because ExoPlayer reports position
     // on demand — there is no callback that fires as it advances.
@@ -403,7 +412,21 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible, controlsLocked, playbackState.isPlaying) {
+    // On a television the controls take focus with them when they hide, and with nothing focused no
+    // key reached the player again. The picture itself then holds it.
+    val pictureFocus = remember(player) { FocusRequester() }
+    var pictureFocused by remember(player) { mutableStateOf(false) }
+    var playerHasFocus by remember(player) { mutableStateOf(false) }
+    // Counted so that moving between the controls keeps them up.
+    var remoteActivity by remember(player) { mutableIntStateOf(0) }
+    LaunchedEffect(player, controlsVisible, playerHasFocus) {
+        if (isTelevision && !controlsVisible && !playerHasFocus) {
+            withFrameNanos { }
+            pictureFocus.requestFocus()
+        }
+    }
+
+    LaunchedEffect(controlsVisible, controlsLocked, playbackState.isPlaying, remoteActivity) {
         if (controlsVisible && !controlsLocked && playbackState.isPlaying) {
             delay(4_500)
             controlsVisible = false
@@ -536,12 +559,17 @@ fun PlayerScreen(
     // film keeps its place, which prepare() preserves on its own.
     LaunchedEffect(player, reconnectAfterMillis, reconnectAttempt) {
         val wait = reconnectAfterMillis ?: return@LaunchedEffect
-        delay(wait)
-        if (channel.contentType == CatalogContentType.LIVE || player.duration <= 0L) {
-            player.seekToDefaultPosition()
+        reconnectWhenVisible(
+            waitMillis = wait,
+            awaitVisible = { lifecycleOwner.lifecycle.withStarted { } },
+        ) {
+            if (channel.contentType == CatalogContentType.LIVE || player.duration <= 0L) {
+                player.seekToDefaultPosition()
+            }
+            // No play(): the player kept whether it should be playing through the failure, and the
+            // viewer may have paused it since.
+            player.prepare()
         }
-        player.prepare()
-        player.play()
     }
 
     DisposableEffect(player, lifecycleOwner) {
@@ -557,7 +585,9 @@ fun PlayerScreen(
                     }
                     val transition = onPlaybackStopped(
                         current = lifecycleState,
-                        wasPlaying = player.isPlaying,
+                        // What the viewer asked for, not what was audible: a stream that is
+                        // buffering or reconnecting is not "playing", and stayed silent on return.
+                        wasPlaying = player.playWhenReady,
                     )
                     lifecycleState = transition.state
                     if (transition.pause) player.pause()
@@ -606,16 +636,16 @@ fun PlayerScreen(
 
     val setVolume: (Float) -> Unit = { value ->
         playerVolume = value
-        // The player's own gain, not only the device stream. Driving the stream alone meant the
-        // slider did nothing whenever the phone was already at maximum volume — which is where
-        // people leave it — because there was no headroom left to move into.
-        player.volume = value.coerceIn(0f, 1f)
-        val maximum = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-        audioManager.setStreamVolume(
-            AudioManager.STREAM_MUSIC,
-            (value.coerceIn(0f, 1f) * maximum).roundToInt(),
-            0,
-        )
+        val levels =
+            volumeLevels(
+                value = value,
+                streamMaximum = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1),
+                isVolumeFixed = audioManager.isVolumeFixed,
+            )
+        player.volume = levels.playerGain
+        levels.streamIndex?.let { index ->
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, index, 0)
+        }
     }
     val setBrightness: (Float) -> Unit = { value ->
         screenBrightness = value
@@ -649,6 +679,19 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .onPreviewKeyEvent { event ->
+                val action =
+                    hiddenControlsKeyAction(
+                        pictureFocused = pictureFocused,
+                        controlsVisible = controlsVisible,
+                        controlsLocked = controlsLocked,
+                        isControlsKey = event.key in CONTROLS_KEYS,
+                        isRelease = event.type == KeyEventType.KeyUp,
+                    )
+                if (action != HiddenControlsKeyAction.PASS) {
+                    if (action == HiddenControlsKeyAction.SHOW_CONTROLS) controlsVisible = true
+                    return@onPreviewKeyEvent true
+                }
+                remoteActivity += 1
                 // The remote's channel keys, which a television viewer reaches for first.
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
@@ -657,6 +700,12 @@ fun PlayerScreen(
                     else -> false
                 }
             }
+            .onFocusChanged { focus ->
+                pictureFocused = focus.isFocused
+                playerHasFocus = focus.hasFocus
+            }
+            .focusRequester(pictureFocus)
+            .focusable(enabled = isTelevision && !controlsVisible)
             .playerGestures(
                 enabled = gesturesEnabled,
                 key = player,
@@ -676,6 +725,7 @@ fun PlayerScreen(
                 },
                 onLevelDragStart = { side ->
                     levelDragging = true
+                    if (side == LevelSide.VOLUME) refreshVolume()
                     controlsVisible = false
                     showGestureFeedback(
                         GestureFeedback.Level(side, if (side == LevelSide.VOLUME) playerVolume else screenBrightness),
@@ -1121,6 +1171,19 @@ private fun UpNextCard(
     }
 }
 
+/** The remote keys that bring hidden controls back. */
+private val CONTROLS_KEYS =
+    setOf(
+        Key.DirectionCenter,
+        Key.DirectionUp,
+        Key.DirectionDown,
+        Key.DirectionLeft,
+        Key.DirectionRight,
+        Key.Enter,
+        Key.NumPadEnter,
+        Key.Menu,
+    )
+
 internal fun playbackProgressIdentity(profileId: String?, channel: ChannelUi): PlaybackProgressIdentity? {
     val safeProfileId = profileId?.takeIf(String::isNotBlank) ?: return null
     val contentType = when (channel.contentType) {
@@ -1492,10 +1555,13 @@ private fun PlayerControls(
                     )
                 },
             )
-            ControlButton(
-                onClick = onLock,
-                icon = { Icon(Icons.Rounded.Lock, contentDescription = stringResource(R.string.player_lock_controls), tint = BuroTextPrimary) },
-            )
+            // Against stray touches, which a television does not have.
+            if (showMobileControls) {
+                ControlButton(
+                    onClick = onLock,
+                    icon = { Icon(Icons.Rounded.Lock, contentDescription = stringResource(R.string.player_lock_controls), tint = BuroTextPrimary) },
+                )
+            }
             // Beside the other "how this is playing" controls: some people simply prefer VLC or MX,
             // and some streams play better there. Not for a downloaded file, which has no address
             // another app could open.

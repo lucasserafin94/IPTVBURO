@@ -13,6 +13,8 @@
     <string name="parental_locked">Categoría bloqueada</string>
     <string name="parental_unlock">escribe el PIN para abrirla</string>
     <string name="parental_unlock_confirm">Abrir</string>
+    <string name="parental_remove_lock">escribe el PIN para quitar este bloqueo</string>
+    <string name="parental_remove_lock_confirm">Quitar bloqueo</string>
 
     <string name="subtitles_title">Subtítulos</string>
     <string name="subtitles_hint">Se aplica al próximo título que abras.</string>

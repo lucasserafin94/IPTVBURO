@@ -14,6 +14,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 private val Context.onboardingDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -36,6 +37,8 @@ class DataStoreOnboardingPreferences @Inject constructor(
                 }
             }
             .map { preferences -> preferences[LEGAL_NOTICE_ACCEPTED] ?: false }
+            // The store emits on every write, including the other key's.
+            .distinctUntilChanged()
 
     override val activeProfileId: Flow<String?> =
         dataStore.data
@@ -43,6 +46,7 @@ class DataStoreOnboardingPreferences @Inject constructor(
                 if (error is IOException) emit(emptyPreferences()) else throw error
             }
             .map { preferences -> preferences[ACTIVE_PROFILE_ID] }
+            .distinctUntilChanged()
 
     override suspend fun acceptLegalNotice() {
         dataStore.edit { preferences ->

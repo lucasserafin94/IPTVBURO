@@ -123,7 +123,9 @@ class PlaylistEntityMapper @Inject constructor(
             runCatching {
                 val uri = URI(streamUri.trim())
                 uri.scheme?.lowercase(Locale.ROOT) in SUPPORTED_STREAM_SCHEMES &&
-                    !uri.host.isNullOrBlank()
+                    // The authority too: `host` is null for a name with an underscore, which some
+                    // providers' servers have. The parser already refused one that names nothing.
+                    !(uri.host ?: uri.rawAuthority).isNullOrBlank()
             }.getOrDefault(false)
     }
 

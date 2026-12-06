@@ -24,10 +24,16 @@ class MergeSourcesWiringTest {
     private val repository =
         read("src/main/kotlin/com/lucasserafin94/iptvburo/data/repository/RoomCatalogRepository.kt")
 
-    /** With one list there is nothing to merge, and the switch would ask about nothing. */
+    /**
+     * Hidden while the catalogue cannot be merged, and even then only useful with two lists. That a
+     * stored "on" counts as off is asserted on the view model, in MainViewModelNavigationTest.
+     */
     @Test
-    fun `the switch appears only with more than one list`() {
-        assertTrue("sem a condicao das duas listas", shell.contains("sources.size > 1"))
+    fun `the switch appears only when merging works and there is more than one list`() {
+        assertTrue(
+            "sem a condicao das duas listas",
+            shell.contains("if (MERGE_SOURCES_AVAILABLE && sources.size > 1)"),
+        )
         assertTrue("sem o rotulo traduzido", shell.contains("R.string.merge_sources_title"))
     }
 

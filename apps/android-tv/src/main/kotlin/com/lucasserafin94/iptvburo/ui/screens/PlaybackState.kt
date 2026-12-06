@@ -1,5 +1,8 @@
 package com.lucasserafin94.iptvburo.ui.screens
 
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+
 internal enum class PlaybackPhase {
     IDLE,
     BUFFERING,
@@ -186,6 +189,76 @@ internal fun reconnectDelayMillis(
         else -> null
     }
 }
+
+/**
+ * Reopens the stream after [waitMillis], but not before somebody can see it.
+ *
+ * The wait outlives the screen: it used to end behind another app and start the sound there.
+ */
+internal suspend fun reconnectWhenVisible(
+    waitMillis: Long,
+    awaitVisible: suspend () -> Unit,
+    reopen: () -> Unit,
+) {
+    delay(waitMillis)
+    awaitVisible()
+    reopen()
+}
+
+/** The device's own volume and the player's, for one position of the slider. */
+internal data class VolumeLevels(
+    val playerGain: Float,
+    /** Null when the device does not let an app move its volume. */
+    val streamIndex: Int?,
+)
+
+/**
+ * One control moves one level.
+ *
+ * Moving both multiplied them, so half way along the slider was a quarter of the sound. The
+ * player's gain is used only where the device's volume is fixed, as on some televisions.
+ */
+internal fun volumeLevels(
+    value: Float,
+    streamMaximum: Int,
+    isVolumeFixed: Boolean,
+): VolumeLevels {
+    val level = value.coerceIn(0f, 1f)
+    return if (isVolumeFixed) {
+        VolumeLevels(playerGain = level, streamIndex = null)
+    } else {
+        VolumeLevels(playerGain = 1f, streamIndex = (level * streamMaximum).roundToInt())
+    }
+}
+
+internal enum class HiddenControlsKeyAction {
+    /** Not ours: whatever has focus gets it. */
+    PASS,
+    SWALLOW,
+    SHOW_CONTROLS,
+}
+
+/**
+ * What a remote key does while the player's controls are hidden.
+ *
+ * [pictureFocused] is the picture itself holding focus. When something over it does — the next
+ * episode card, an error — the key belongs to that.
+ *
+ * Shown on the release rather than the press: the play button takes focus as it appears, and the
+ * release of the same key would land on it and pause.
+ */
+internal fun hiddenControlsKeyAction(
+    pictureFocused: Boolean,
+    controlsVisible: Boolean,
+    controlsLocked: Boolean,
+    isControlsKey: Boolean,
+    isRelease: Boolean,
+): HiddenControlsKeyAction =
+    when {
+        !pictureFocused || controlsVisible || controlsLocked || !isControlsKey -> HiddenControlsKeyAction.PASS
+        isRelease -> HiddenControlsKeyAction.SHOW_CONTROLS
+        else -> HiddenControlsKeyAction.SWALLOW
+    }
 
 internal data class PlaybackLifecycleState(
     val resumeAfterStop: Boolean = false,

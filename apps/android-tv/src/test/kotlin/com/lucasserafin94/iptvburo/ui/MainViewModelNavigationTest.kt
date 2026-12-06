@@ -63,6 +63,8 @@ import com.lucasserafin94.iptvburo.domain.model.CatalogContentType
 import com.lucasserafin94.iptvburo.domain.model.CatalogueFilter
 import com.lucasserafin94.iptvburo.domain.model.Category
 import com.lucasserafin94.iptvburo.domain.model.Channel
+import com.lucasserafin94.iptvburo.domain.model.ContentIdentity
+import com.lucasserafin94.iptvburo.domain.model.ContentKind
 import com.lucasserafin94.iptvburo.domain.model.Episode
 import com.lucasserafin94.iptvburo.domain.model.MovieDetails
 import com.lucasserafin94.iptvburo.domain.model.ReminderPolicy
@@ -75,6 +77,7 @@ import com.lucasserafin94.iptvburo.domain.model.PlaybackProgressIdentity
 import com.lucasserafin94.iptvburo.domain.model.ParentalLock
 import com.lucasserafin94.iptvburo.domain.model.PlaybackProgressRepository
 import com.lucasserafin94.iptvburo.domain.model.SubtitlePresentation
+import com.lucasserafin94.iptvburo.domain.model.TitleShareLink
 import java.io.InputStream
 import java.time.LocalTime
 import kotlin.time.Duration.Companion.days
@@ -87,6 +90,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -1080,6 +1084,366 @@ class MainViewModelNavigationTest {
         )
     }
 
+    // Favourites from the player ------------------------------------------------------------
+
+    @Test
+    fun `a favourite the database refuses does not take the app down`() = runTest {
+        val logger = RecordingLogger()
+        val refusing =
+            object : FavoriteDao by FakeFavoriteDao() {
+                override suspend fun add(favorite: FavoriteEntity): Unit = error("FOREIGN KEY constraint failed")
+            }
+        val viewModel = createViewModel(FakeCatalogRepository(), logger = logger, favoriteDao = refusing)
+        runCurrent()
+        val before = logger.errorCount
+
+        viewModel.toggleChannelFavorite(catalogChannel("episode", CatalogContentType.EPISODE).toUi())
+        runCurrent()
+
+        assertEquals(before + 1, logger.errorCount)
+    }
+
+    @Test
+    fun `the player offers the heart only for what has a catalogue row`() {
+        fun offered(id: String, type: CatalogContentType) = catalogChannel(id, type).toUi().canBeFavouriteFromPlayer()
+
+        assertTrue(offered("film", CatalogContentType.MOVIE))
+        assertFalse(offered("episode", CatalogContentType.EPISODE))
+        assertFalse(offered("offline:film", CatalogContentType.MOVIE))
+        assertFalse(offered("catchup:news", CatalogContentType.UNKNOWN))
+        assertFalse(offered("news", CatalogContentType.LIVE))
+    }
+
+    // What waits for a cold start ----------------------------------------------------------
+
+    private val film = catalogChannel("film", CatalogContentType.MOVIE).copy(name = "Duna", logoUri = "https://images.example/film.jpg")
+
+    private fun sharedLink() =
+        TitleShareLink(
+            identity = ContentIdentity.of(ContentKind.MOVIE, "Duna"),
+            title = "Duna",
+            year = null,
+            artworkUrl = null,
+            description = null,
+        ).appUri()
+
+    @Test
+    fun `a link tapped before the profile is known opens once the home is ready`() = runTest {
+        val viewModel =
+            createViewModel(
+                FakeCatalogRepository(
+                    sources = listOf(source("source", SourceType.XTREAM)),
+                    libraryCandidates = listOf(film),
+                ),
+            )
+        viewModel.openSharedLink(sharedLink())
+        assertNull("the profile must still be unknown for this to mean anything", viewModel.state.value.activeProfile)
+        runCurrent()
+
+        assertEquals("film", (viewModel.state.value.content as? AppContent.MovieDetails)?.channelId)
+    }
+
+    @Test
+    fun `a link this catalogue does not have is reported once, not on every refresh`() = runTest {
+        val viewModel =
+            createViewModel(FakeCatalogRepository(sources = listOf(source("source", SourceType.XTREAM))))
+        viewModel.openSharedLink(sharedLink())
+        runCurrent()
+        assertTrue(viewModel.state.value.sharedTitleMissing)
+
+        viewModel.dismissSharedTitleNotice()
+        viewModel.refreshCatalog()
+        runCurrent()
+
+        assertFalse(viewModel.state.value.sharedTitleMissing)
+    }
+
+    @Test
+    fun `the player open when the process died comes back, and closing it is final`() = runTest {
+        val live = catalogChannel("news")
+        val sessions = RecordingPlaybackSessionStore("news")
+        val viewModel =
+            createViewModel(
+                FakeCatalogRepository(
+                    sources = listOf(source("source", SourceType.XTREAM)),
+                    resolvedChannels = mapOf("news" to live),
+                ),
+                playbackSessions = sessions,
+                profileDao = oneProfile(ONLY_PROFILE, "ADULT"),
+            )
+        runCurrent()
+        assertEquals("news", (viewModel.state.value.content as? AppContent.Player)?.channel?.id)
+
+        viewModel.goBack()
+        viewModel.refreshCatalog()
+        runCurrent()
+
+        assertEquals(AppContent.Home, viewModel.state.value.content)
+        assertNull("the next launch would reopen it", sessions.channelId)
+    }
+
+    // Kids and the parental lock ---------------------------------------------------------------
+
+    private val horror = film.copy(id = "horror", name = "A Casa", categoryId = "horror-category")
+    private val cartoon = film.copy(id = "cartoon", name = "O Coelho", categoryId = "cartoon-category")
+    private val guardedCategories =
+        listOf(
+            Category(id = "horror-category", sourceId = "source", name = "Filmes | Terror"),
+            Category(id = "cartoon-category", sourceId = "source", name = "Filmes | Desenhos"),
+        )
+
+    private fun guardedCatalogue() =
+        FakeCatalogRepository(
+            sources = listOf(source("source", SourceType.XTREAM)),
+            categories = guardedCategories,
+            pageLoader = { offset, limit ->
+                val all = listOf(horror, cartoon)
+                CatalogPage(all.drop(offset).take(limit), offset, all.size)
+            },
+            searchResults = listOf(horror, cartoon),
+            libraryCandidates = listOf(horror),
+            resolvedChannels = mapOf("horror" to horror),
+        )
+
+    private suspend fun oneProfile(id: String, type: String): ProfileDao =
+        FakeProfileDao().apply {
+            upsert(
+                ProfileEntity(
+                    id = id,
+                    name = "Nina",
+                    avatarKey = "aurora",
+                    profileType = type,
+                    languageTag = "pt-BR",
+                    audioLanguageTag = "pt-BR",
+                    subtitleLanguageTag = "pt-BR",
+                    sortOrder = 0,
+                    createdAtEpochMillis = 1L,
+                ),
+            )
+        }
+
+    private fun TestScope.assertMixedListsHoldOnlyTheCartoon(viewModel: MainViewModel) {
+        assertEquals("home", setOf("cartoon"), viewModel.state.value.homeItems.map(ChannelUi::id).toSet())
+
+        viewModel.search("a")
+        runCurrent()
+        assertEquals("search", listOf("cartoon"), viewModel.state.value.searchResults.map(ChannelUi::id))
+
+        viewModel.dealDiscoveryDeck()
+        runCurrent()
+        assertEquals("discover", setOf("cartoon"), viewModel.state.value.discoverDeck.map(ChannelUi::id).toSet())
+
+        viewModel.selectSection(AppSection.GUIDE)
+        runCurrent()
+        assertEquals("guide", listOf("cartoon"), viewModel.state.value.channels.map(ChannelUi::id))
+
+        viewModel.selectSection(AppSection.MOVIES)
+        runCurrent()
+        assertEquals("every film", listOf("cartoon"), viewModel.state.value.channels.map(ChannelUi::id))
+    }
+
+    @Test
+    fun `a Kids profile is judged by the real category in every mixed list`() = runTest {
+        val viewModel =
+            createViewModel(
+                guardedCatalogue(),
+                profileDao = oneProfile("child", "KIDS"),
+                onboarding = FixedOnboarding(activeProfile = "child"),
+            )
+        runCurrent()
+        assertTrue(viewModel.state.value.activeProfile?.isKids == true)
+
+        assertMixedListsHoldOnlyTheCartoon(viewModel)
+
+        viewModel.openChannelById("horror")
+        runCurrent()
+        assertTrue(viewModel.state.value.sharedTitleMissing)
+        assertFalse(viewModel.state.value.content is AppContent.MovieDetails)
+    }
+
+    @Test
+    fun `a locked category stays out of every mixed list`() = runTest {
+        val viewModel =
+            createViewModel(guardedCatalogue(), guard = LockingGuard(locked = setOf("horror-category"), pin = "1234"))
+        runCurrent()
+
+        assertMixedListsHoldOnlyTheCartoon(viewModel)
+    }
+
+    @Test
+    fun `without a PIN a listed category is not held back`() = runTest {
+        val viewModel =
+            createViewModel(guardedCatalogue(), guard = LockingGuard(locked = setOf("horror-category"), pin = null))
+        runCurrent()
+
+        viewModel.search("a")
+        runCurrent()
+
+        assertEquals(listOf("horror", "cartoon"), viewModel.state.value.searchResults.map(ChannelUi::id))
+    }
+
+    @Test
+    fun `locking a category takes it off the home already on screen`() = runTest {
+        val guard = LockingGuard(locked = emptySet(), pin = "1234")
+        val viewModel = createViewModel(guardedCatalogue(), guard = guard)
+        runCurrent()
+        assertEquals(setOf("horror", "cartoon"), viewModel.state.value.homeItems.map(ChannelUi::id).toSet())
+
+        viewModel.setCategoryLocked("horror-category", true)
+        runCurrent()
+
+        assertNull("tightening asks for nothing", viewModel.state.value.pendingUnlock)
+        assertEquals(setOf("cartoon"), viewModel.state.value.homeItems.map(ChannelUi::id).toSet())
+    }
+
+    @Test
+    fun `a page emptied by the lock is followed by the next one`() = runTest {
+        val locked = (1..200).map { index -> horror.copy(id = "horror-$index") }
+        val viewModel =
+            createViewModel(
+                FakeCatalogRepository(
+                    sources = listOf(source("source", SourceType.XTREAM)),
+                    categories = guardedCategories,
+                    pageLoader = { offset, limit ->
+                        val all = locked + cartoon
+                        CatalogPage(all.drop(offset).take(limit), offset, all.size)
+                    },
+                ),
+                guard = LockingGuard(locked = setOf("horror-category"), pin = "1234"),
+            )
+        runCurrent()
+
+        viewModel.selectSection(AppSection.MOVIES)
+        runCurrent()
+
+        assertEquals(listOf("cartoon"), viewModel.state.value.channels.map(ChannelUi::id))
+    }
+
+    @Test
+    fun `a locked title reached by its id opens only with the PIN`() = runTest {
+        val viewModel =
+            createViewModel(guardedCatalogue(), guard = LockingGuard(locked = setOf("horror-category"), pin = "1234"))
+        runCurrent()
+
+        viewModel.openChannelById("horror")
+        runCurrent()
+        assertFalse(viewModel.state.value.content is AppContent.MovieDetails)
+
+        viewModel.submitParentalPin("0000")
+        runCurrent()
+        assertFalse(viewModel.state.value.content is AppContent.MovieDetails)
+
+        viewModel.submitParentalPin("1234")
+        runCurrent()
+        assertEquals("horror", (viewModel.state.value.content as? AppContent.MovieDetails)?.channelId)
+    }
+
+    @Test
+    fun `taking a lock off asks for the PIN first`() = runTest {
+        val guard = LockingGuard(locked = setOf("horror-category"), pin = "1234", adult = true)
+        val viewModel = createViewModel(guardedCatalogue(), guard = guard)
+        runCurrent()
+
+        viewModel.setCategoryLocked("horror-category", false)
+        runCurrent()
+        assertEquals(setOf("horror-category"), guard.parentalLock.value.lockedCategoryIds)
+        viewModel.submitParentalPin("0000")
+        runCurrent()
+        assertEquals(setOf("horror-category"), guard.parentalLock.value.lockedCategoryIds)
+        viewModel.submitParentalPin("1234")
+        runCurrent()
+        assertEquals(emptySet<String>(), guard.parentalLock.value.lockedCategoryIds)
+
+        viewModel.setLockAdultCategories(false)
+        runCurrent()
+        assertTrue(guard.parentalLock.value.lockAdultCategories)
+        viewModel.dismissParentalPrompt()
+        viewModel.submitParentalPin("1234")
+        runCurrent()
+        assertTrue("a dismissed prompt must not be answered later", guard.parentalLock.value.lockAdultCategories)
+        viewModel.setLockAdultCategories(false)
+        runCurrent()
+        viewModel.submitParentalPin("1234")
+        runCurrent()
+        assertFalse(guard.parentalLock.value.lockAdultCategories)
+    }
+
+    // Merged playlists, licence, recent arrivals ---------------------------------------------------
+
+    @Test
+    fun `a stored merge choice does not open a playlist onto nothing`() = runTest {
+        val merging =
+            object : SourceMergeSettings {
+                override val mergeEverySource = flowOf(true)
+
+                override suspend fun setMergeEverySource(enabled: Boolean) = Unit
+            }
+        val viewModel =
+            createViewModel(
+                FakeCatalogRepository(sources = listOf(source("one", SourceType.XTREAM), source("two", SourceType.XTREAM))),
+                sourceMerge = merging,
+            )
+        runCurrent()
+
+        viewModel.openSource(viewModel.state.value.sources.first())
+        runCurrent()
+
+        assertFalse(viewModel.state.value.mergeEverySource)
+        assertEquals("one", (viewModel.state.value.content as AppContent.Categories).sourceId)
+    }
+
+    @Test
+    fun `an acceptance repeated by the store checks the licence once`() = runTest {
+        val licence = RecordingLicenseService()
+        val accepted = MutableSharedFlow<Boolean>(replay = 1)
+        createViewModel(
+            FakeCatalogRepository(),
+            licenseService = licence,
+            onboarding = FixedOnboarding(accepted = accepted),
+        )
+        accepted.emit(true)
+        runCurrent()
+        accepted.emit(true)
+        runCurrent()
+
+        assertEquals(1, licence.checks)
+    }
+
+    @Test
+    fun `checking the licence again during the import does not import twice`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val repository = FakeCatalogRepository(xtreamImportGate = gate)
+        val licence =
+            RecordingLicenseService(AssignedPlaylist("http://provedor.example:8080", "cliente1", "senha1"))
+        val viewModel = createViewModel(repository, licenseService = licence)
+        viewModel.refreshLicense()
+        runCurrent()
+        viewModel.refreshLicense()
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+
+        assertEquals(1, repository.importXtreamCallCount)
+    }
+
+    @Test
+    fun `the home marks the source's latest arrivals whatever the language`() = runTest {
+        val viewModel =
+            createViewModel(
+                FakeCatalogRepository(
+                    sources = listOf(source("source", SourceType.XTREAM)),
+                    pageLoader = { offset, _ -> CatalogPage(listOf(cartoon), offset, 1) },
+                    recentlyAdded = listOf(film),
+                ),
+            )
+        runCurrent()
+
+        assertEquals(
+            mapOf("film" to true, "cartoon" to false),
+            viewModel.state.value.homeItems.associate { it.id to it.isRecentlyAdded },
+        )
+    }
+
     private fun TestScope.createViewModel(
         repository: FakeCatalogRepository,
         logger: AppLogger = NoOpLogger,
@@ -1087,6 +1451,12 @@ class MainViewModelNavigationTest {
         licenseService: AndroidLicenseService = FakeLicenseService,
         metadataKeyStore: MetadataKeyStore = FakeMetadataKeyStore,
         webServiceSettings: WebServiceSettings = FakeWebServiceSettings(),
+        onboarding: OnboardingPreferences = FakeOnboardingPreferences,
+        profileDao: ProfileDao = FakeProfileDao(),
+        favoriteDao: FavoriteDao = FakeFavoriteDao(),
+        playbackSessions: PlaybackSessionStore = NoPlaybackSessionStore,
+        guard: CatalogueGuard = FakeCatalogueGuard,
+        sourceMerge: SourceMergeSettings = NoSourceMerge,
     ): MainViewModel {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
@@ -1119,11 +1489,11 @@ class MainViewModelNavigationTest {
             catalogRepository = repository,
             // Nothing collects a rate in these assertions; a real one is cheap and needs no setup.
             downloadRateReporter = DownloadRateReporter(),
-            onboardingPreferences = FakeOnboardingPreferences,
+            onboardingPreferences = onboarding,
             userLibraryRepository =
                 UserLibraryRepository(
-                    FakeProfileDao(),
-                    FakeFavoriteDao(),
+                    profileDao,
+                    favoriteDao,
                     FakeReminderDao(),
                     NoPlaybackProgressDao,
                     NoSeriesWatchDao,
@@ -1133,7 +1503,7 @@ class MainViewModelNavigationTest {
             // Records nothing: these assertions are about navigation, and the real scheduler would
             // need an initialised WorkManager to answer at all.
             reminderScheduler = NoReminderScheduling,
-            playbackSessionPreferences = NoPlaybackSessionStore,
+            playbackSessionPreferences = playbackSessions,
             notificationCentrePreferences = NoNotificationCentreStore,
             cacheSettings = NoCacheSettingsStore,
             artworkCache = NoArtworkCache,
@@ -1153,9 +1523,9 @@ class MainViewModelNavigationTest {
             playbackProgressRepository = FakePlaybackProgressRepository,
             // Empty fakes: nothing hidden and no PIN, which is what these navigation assertions
             // assume. The DataStore-backed implementations cannot start on a plain JVM context.
-            catalogueGuardPreferences = FakeCatalogueGuard,
+            catalogueGuardPreferences = guard,
             // Off, which is the default and what these navigation assertions assume.
-            sourceMergeSettings = NoSourceMerge,
+            sourceMergeSettings = sourceMerge,
             subtitlePreferences = FakeSubtitleSettings,
             bannerSoundPreferences = FakeBannerSoundSettings(),
             webServiceSettings = webServiceSettings,
@@ -1232,6 +1602,59 @@ private data object FakeCatalogueGuard : CatalogueGuard {
     override suspend fun checkPin(candidate: String): Boolean = false
 }
 
+/** A lock that remembers, with the same rule for changing it as the stored one. */
+private class LockingGuard(
+    locked: Set<String>,
+    private val pin: String?,
+    adult: Boolean = false,
+) : CatalogueGuard by FakeCatalogueGuard {
+    override val parentalLock = MutableStateFlow(ParentalLock(locked, lockAdultCategories = adult))
+    override val hasPin = flowOf(pin != null)
+
+    override suspend fun setCategoryLocked(categoryId: String, locked: Boolean) {
+        parentalLock.update { lock ->
+            lock.copy(
+                lockedCategoryIds =
+                    if (locked) lock.lockedCategoryIds + categoryId else lock.lockedCategoryIds - categoryId,
+            )
+        }
+    }
+
+    override suspend fun setLockAdultCategories(locked: Boolean) {
+        parentalLock.update { it.copy(lockAdultCategories = locked) }
+    }
+
+    override suspend fun checkPin(candidate: String): Boolean = candidate == pin
+}
+
+/** Holds a session for whichever profile asks, until it is cleared. */
+private class RecordingPlaybackSessionStore(
+    var channelId: String?,
+) : PlaybackSessionStore {
+    private var profileId: String? = null
+
+    override suspend fun current(now: Long): PlaybackSession? =
+        channelId?.let { PlaybackSession(it, profileId ?: ONLY_PROFILE, now) }
+
+    override suspend fun remember(channelId: String, profileId: String, now: Long) {
+        this.channelId = channelId
+        this.profileId = profileId
+    }
+
+    override suspend fun clear() {
+        channelId = null
+    }
+}
+
+private const val ONLY_PROFILE = "only"
+
+private class FixedOnboarding(
+    override val accepted: Flow<Boolean> = flowOf(false),
+    activeProfile: String? = null,
+) : OnboardingPreferences by FakeOnboardingPreferences {
+    override val activeProfileId: Flow<String?> = flowOf(activeProfile)
+}
+
 private data object FakeSubtitleSettings : SubtitleSettings {
     override val presentation = flowOf(SubtitlePresentation())
 
@@ -1306,14 +1729,17 @@ private class RecordingLicenseService(
 ) : AndroidLicenseService {
     val redeemed = mutableListOf<String>()
     val confirmedFailureCodes = mutableListOf<String?>()
+    var checks = 0
 
-    override fun check(now: Instant): AndroidLicenseStatus =
-        AndroidLicenseStatus(
+    override fun check(now: Instant): AndroidLicenseStatus {
+        checks += 1
+        return AndroidLicenseStatus(
             decision = LicenseDecision.Allowed(7.days, isTrial = true),
             deviceId = "TEST-TEST-TEST",
             offline = false,
             clockSuspect = false,
         )
+    }
 
     override fun redeem(key: String, now: Instant): RedeemOutcome {
         redeemed += key
@@ -1367,6 +1793,9 @@ private class FakeCatalogRepository(
     private val movieDetails: MovieDetails? = null,
     private val xtreamImportGate: CompletableDeferred<Unit>? = null,
     private val existingXtreamSource: Triple<String, String, String>? = null,
+    private val searchResults: List<Channel> = emptyList(),
+    private val libraryCandidates: List<Channel> = emptyList(),
+    private val recentlyAdded: List<Channel> = emptyList(),
 ) : CatalogRepository {
     var lastObservedContentType: CatalogContentType? = null
     var observeChannelsCalls: Int = 0
@@ -1417,9 +1846,13 @@ private class FakeCatalogRepository(
         return pageLoader(offset, limit)
     }
 
-    // No local library in these navigation fixtures, so nothing is ever claimed as owned.
+    // Empty unless a test supplies one, so nothing is claimed as owned by accident.
     override suspend fun findLibraryCandidates(titleFragment: String, limit: Int): List<Channel> =
-        emptyList()
+        libraryCandidates
+
+    override suspend fun search(query: String, limit: Int): List<Channel> = searchResults
+
+    override suspend fun loadRecentlyAdded(sourceId: String, limit: Int): List<Channel> = recentlyAdded
 
     override suspend fun getChannel(id: String): Channel? {
         getChannelRequests += id

@@ -55,11 +55,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.tv.material3.Text
 import com.lucasserafin94.iptvburo.playback.PlaybackSessionFactory
 import com.lucasserafin94.iptvburo.playback.AndroidPlaybackProgressCoordinator
-import com.lucasserafin94.iptvburo.domain.model.CatalogContentType
 import com.lucasserafin94.iptvburo.data.billing.GooglePlayBillingManager
 import com.lucasserafin94.iptvburo.data.billing.GooglePlayBillingOutcome
 import com.lucasserafin94.iptvburo.data.licensing.AndroidLicenseService
 import com.lucasserafin94.iptvburo.ui.AppContent
+import com.lucasserafin94.iptvburo.ui.canBeFavouriteFromPlayer
 import com.lucasserafin94.iptvburo.ui.BootStageUi
 import com.lucasserafin94.iptvburo.ui.formatDownloadRate
 import com.lucasserafin94.iptvburo.ui.LicenseUiState
@@ -403,17 +403,11 @@ private fun IptvBuroRoot(
                 activeProfileId = state.activeProfile?.id,
                 externalPlayerAllowed = state.activeProfile?.isKids == false,
                 isFavorite = playerContent.channel.id in state.favoriteIds,
-                // Live television is excluded: a channel is not a title someone returns to from a
-                // favourites list, and the domain files favourites by content identity.
                 onToggleFavorite =
-                    // A catch-up replay neither: it is one showing of a live channel, not a title.
-                    if (
-                        playerContent.channel.contentType == CatalogContentType.LIVE ||
-                        playerContent.channel.id.startsWith("catchup:")
-                    ) {
-                        null
-                    } else {
+                    if (playerContent.channel.canBeFavouriteFromPlayer()) {
                         { viewModel.toggleChannelFavorite(playerContent.channel) }
+                    } else {
+                        null
                     },
                 subtitles = state.subtitles,
                 liveSchedule = state.liveSchedule,

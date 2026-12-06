@@ -397,6 +397,7 @@ private fun CategoryGuardRow(
 internal fun ParentalUnlockDialog(
     categoryName: String,
     wrong: Boolean,
+    removesLock: Boolean,
     onSubmit: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -417,7 +418,10 @@ internal fun ParentalUnlockDialog(
             )
             Text(
                 // Named, so it is obvious which lock is being answered rather than just that one is.
-                text = "$categoryName · ${stringResource(R.string.parental_unlock)}",
+                text = "$categoryName · " +
+                    stringResource(
+                        if (removesLock) R.string.parental_remove_lock else R.string.parental_unlock,
+                    ),
                 color = BuroTextSecondary,
                 fontSize = 13.sp,
             )
@@ -440,7 +444,14 @@ internal fun ParentalUnlockDialog(
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SettingsTextButton(
-                    label = stringResource(R.string.parental_unlock_confirm),
+                    label =
+                        stringResource(
+                            if (removesLock) {
+                                R.string.parental_remove_lock_confirm
+                            } else {
+                                R.string.parental_unlock_confirm
+                            },
+                        ),
                     onClick = {
                         if (pin.length == ParentalPin.LENGTH) {
                             onSubmit(pin)

@@ -13,6 +13,8 @@
     <string name="parental_locked">Gesperrte Kategorie</string>
     <string name="parental_unlock">PIN eingeben, um sie zu öffnen</string>
     <string name="parental_unlock_confirm">Öffnen</string>
+    <string name="parental_remove_lock">PIN eingeben, um diese Sperre aufzuheben</string>
+    <string name="parental_remove_lock_confirm">Sperre aufheben</string>
 
     <string name="subtitles_title">Untertitel</string>
     <string name="subtitles_hint">Gilt für den nächsten Titel, den Sie starten.</string>
