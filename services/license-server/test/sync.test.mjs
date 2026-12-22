@@ -283,3 +283,62 @@ test('a device outside any group is told so rather than silently dropped', async
   assert.equal((await call(env, alone, '/v1/sync/exchange', { records: [] })).status, 409);
   env.DB.close();
 });
+
+/** A group of ten, and an eleventh device that wants in. */
+async function fullHousehold(env) {
+  const { phone } = await pairedHousehold(env);
+  const { group_id: groupId } = await env.DB.prepare('SELECT group_id FROM sync_members').first();
+  const seen = new Date().toISOString();
+  for (let index = 0; index < 8; index += 1) {
+    const { deviceId } = await device(env, `MEMB-ERAA-AAA${'ABCDEFGH'[index]}`);
+    env.DB.prepare('INSERT INTO sync_members (device_id, group_id, joined_at) VALUES (?, ?, ?)')
+      .bind(deviceId, groupId, '2026-01-01T00:00:00.000Z').run();
+  }
+  env.DB.prepare('UPDATE devices SET last_seen_at = ?').bind(seen).run();
+  return { phone, newcomer: await device(env, 'NEWC-OMER-AAAA') };
+}
+
+const daysAgo = (days) => new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+
+test('a full household gives the place of a device that is gone to a new one', async () => {
+  for (const gone of [
+    `UPDATE devices SET last_seen_at = '${daysAgo(120)}' WHERE device_id = 'MEMB-ERAA-AAAA'`,
+    `UPDATE devices SET archived_at = '${daysAgo(1)}' WHERE device_id = 'MEMB-ERAA-AAAA'`,
+  ]) {
+    const env = createEnv();
+    const { phone, newcomer } = await fullHousehold(env);
+    env.DB.prepare(gone).run();
+    const invite = await call(env, phone, '/v1/sync/invite');
+    assert.equal(invite.status, 200);
+    const joined = await call(env, newcomer, '/v1/sync/join', { code: invite.body.code });
+    assert.equal(joined.status, 200);
+    assert.equal(joined.body.members, 10);
+    const left = await env.DB.prepare("SELECT 1 FROM sync_members WHERE device_id = 'MEMB-ERAA-AAAA'").first();
+    assert.ok(!left);
+    env.DB.close();
+  }
+});
+
+test('a full household keeps members that were seen lately, or whose licence lapsed', async () => {
+  const env = createEnv();
+  const { phone } = await fullHousehold(env);
+  env.DB.prepare(
+    `UPDATE devices SET status = 'EXPIRED', last_seen_at = '${daysAgo(30)}' WHERE device_id LIKE 'MEMB-%'`,
+  ).run();
+  // The one asking is present whatever the last licence check says.
+  env.DB.prepare(`UPDATE devices SET last_seen_at = '${daysAgo(120)}' WHERE device_id = ?`).bind(phone.deviceId).run();
+  const invite = await call(env, phone, '/v1/sync/invite');
+  assert.equal(invite.status, 409);
+  assert.equal(invite.body.error, 'group_full');
+  assert.equal((await call(env, phone, '/v1/sync/status')).body.members, 10);
+  env.DB.close();
+});
+
+test('a household with room never drops anyone', async () => {
+  const env = createEnv();
+  const { phone, tv } = await pairedHousehold(env);
+  env.DB.prepare(`UPDATE devices SET last_seen_at = '${daysAgo(400)}' WHERE device_id = ?`).bind(tv.deviceId).run();
+  assert.equal((await call(env, phone, '/v1/sync/invite')).status, 200);
+  assert.equal((await call(env, phone, '/v1/sync/status')).body.members, 2);
+  env.DB.close();
+});

@@ -25,6 +25,8 @@
  * Nothing here identifies a person. No account, no device id, no address.
  */
 
+import { readTextWithinLimit } from './request-body.js';
+
 /** Long enough to walk to the phone, short enough that a stolen code is usually already dead. */
 const TTL_SECONDS = 5 * 60;
 
@@ -48,6 +50,9 @@ const KINDS = new Set(['tmdb_key', 'critics_key', 'open_title', 'xtream_source']
  * both and small enough that the table cannot be used as free storage.
  */
 const MAX_PAYLOAD_LENGTH = 1024;
+
+/** The whole request: the longest payload with every character escaped, and the fields around it. */
+const MAX_BODY_BYTES = 8 * 1024;
 
 const CODE_PATTERN = /^[0-9]{6}$/;
 
@@ -181,7 +186,7 @@ export async function handlePairingStart(request, env) {
 
   let body;
   try {
-    body = await request.json();
+    body = JSON.parse(await readTextWithinLimit(request, MAX_BODY_BYTES) ?? '');
   } catch {
     return json({ error: 'malformed_body' }, 400);
   }
@@ -221,7 +226,7 @@ export async function handlePairingSubmit(request, env) {
 
   let body;
   try {
-    body = await request.json();
+    body = JSON.parse(await readTextWithinLimit(request, MAX_BODY_BYTES) ?? '');
   } catch {
     return json({ error: 'malformed_body' }, 400);
   }
@@ -306,7 +311,7 @@ export async function handlePairingClaim(request, env) {
 
   let body;
   try {
-    body = await request.json();
+    body = JSON.parse(await readTextWithinLimit(request, MAX_BODY_BYTES) ?? '');
   } catch {
     return json({ error: 'malformed_body' }, 400);
   }

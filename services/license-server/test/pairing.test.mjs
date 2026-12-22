@@ -431,3 +431,36 @@ test('the web form is rate limited like the app, in one shared bucket', async ()
   assert.equal(page.status, 200);
   env.DB.close();
 });
+
+test('an oversized body is dropped without being read whole', async () => {
+  const env = createEnv();
+  for (const path of ['/v1/pair/start', '/v1/pair/submit', '/v1/pair/claim']) {
+    let read = 0;
+    const chunk = new TextEncoder().encode(' '.repeat(4096));
+    // No declared length, as a chunked upload arrives.
+    const body = new ReadableStream({
+      pull(controller) {
+        read += chunk.byteLength;
+        if (read > 1024 * 1024) controller.close();
+        else controller.enqueue(chunk);
+      },
+    });
+    const response = await worker.fetch(new Request(`https://iptvburo.test${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body, duplex: 'half',
+    }), env);
+    assert.equal(response.status, 400, path);
+    assert.equal((await response.json()).error, 'malformed_body');
+    assert.ok(read < 64 * 1024, `${path} read ${read} bytes`);
+  }
+});
+
+test('the longest payload still fits, also when every character is escaped', async () => {
+  const env = createEnv();
+  const started = await (await worker.fetch(post('/v1/pair/start', { kind: 'tmdb_key' }), env)).json();
+  const escaped = '\\u0041'.repeat(1024);
+  const response = await worker.fetch(new Request('https://iptvburo.test/v1/pair/submit', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: `{"code":"${started.code}","payload":"${escaped}"}`,
+  }), env);
+  assert.equal(response.status, 200);
+});

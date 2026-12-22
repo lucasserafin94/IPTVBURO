@@ -35,6 +35,9 @@ const INVITE_TTL_MS = 10 * 60 * 1000;
 /** A household, not a fleet. Also bounds what one leaked code could ever join. */
 export const MAX_MEMBERS = 10;
 
+/** A member not seen for this long gives its place to a new one, but only when the group is full. */
+const ABSENT_MS = 90 * 24 * 60 * 60 * 1000;
+
 /** Per request. Small enough to stay well inside a Worker's CPU budget. */
 export const MAX_PUSH_RECORDS = 200;
 
@@ -94,7 +97,7 @@ export async function createInvite(deviceId, env, now) {
     ]);
     membership = { group_id: groupId };
   }
-  if ((await memberCount(membership.group_id, env)) >= MAX_MEMBERS) {
+  if (await isFull(membership.group_id, deviceId, env, now)) {
     return { ok: false, error: 'group_full', status: 409 };
   }
   const code = generateCode();
@@ -127,7 +130,7 @@ export async function joinWithCode(deviceId, rawCode, env, now) {
   }
   const current = await membershipOf(deviceId, env);
   if (current?.group_id === invite.group_id) return { ok: true, members: await memberCount(invite.group_id, env) };
-  if ((await memberCount(invite.group_id, env)) >= MAX_MEMBERS) {
+  if (await isFull(invite.group_id, deviceId, env, now)) {
     return { ok: false, error: 'group_full', status: 409 };
   }
   await env.DB.batch([
@@ -277,6 +280,23 @@ async function memberCount(groupId, env) {
   const row = await env.DB.prepare('SELECT COUNT(*) AS total FROM sync_members WHERE group_id = ?')
     .bind(groupId).first();
   return Number(row?.total ?? 0);
+}
+
+/**
+ * Whether a group has no place left, after giving up the places of devices that are gone.
+ *
+ * A reinstalled or replaced device comes back with a new code and nobody can remove the old one, so
+ * a household used to fill up with devices that no longer exist. A lapsed licence is not a reason:
+ * whoever renews a week later would find sync silently disconnected.
+ */
+async function isFull(groupId, deviceId, env, now) {
+  if ((await memberCount(groupId, env)) < MAX_MEMBERS) return false;
+  await env.DB.prepare(
+    `DELETE FROM sync_members WHERE group_id = ? AND device_id <> ? AND device_id IN (
+       SELECT device_id FROM devices WHERE archived_at IS NOT NULL OR last_seen_at < ?
+     )`,
+  ).bind(groupId, deviceId, new Date(now.getTime() - ABSENT_MS).toISOString()).run();
+  return (await memberCount(groupId, env)) >= MAX_MEMBERS;
 }
 
 async function deleteGroupIfEmpty(groupId, env) {
