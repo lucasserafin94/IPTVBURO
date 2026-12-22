@@ -153,6 +153,12 @@ var BuroApp = (function () {
     var licenceKeyTimer = null;
     var licenceKeyRequestId = 0;
     var sourceRefreshRequestId = 0;
+    /* The refresh in progress: { sourceId, drafts }. A draft is what one screen
+       knows about it, and both the top bar and Manage source can be waiting. */
+    var activeSourceRefresh = null;
+    var connectRequestId = 0;
+    /* Playlists being downloaded, by source, with everybody waiting for them. */
+    var playlistReaders = {};
     /* Estado transitório do atalho da barra superior para M3U/Stalker. Não entra
        em preferências nem no IndexedDB; serve apenas para manter o mesmo botão
        ocupado enquanto a fotografia transacional da fonte é substituída. */
@@ -764,12 +770,12 @@ var BuroApp = (function () {
                 finishArtworkRequest(key, category);
             }, function () { delete artworkRequests[key]; });
         } else if (source.type === 'REMOTE_M3U' || source.type === 'LOCAL_M3U') {
-            readM3uSource(source, secret, function (text) {
-                var parsed;
-                try { parsed = BuroM3u.parse(text, source.id); }
-                catch (ignoredParse) { delete artworkRequests[key]; return; }
-                playlistMemory[source.id] = parsed.entries;
-                rememberM3uArtwork(parsed.entries);
+            withM3uPlaylist(source, secret, function (entries) {
+                /* The memory holds fewer covers than a long playlist has, so the
+                   category on the screen is remembered on its own. */
+                rememberM3uArtwork(entries.filter(function (entry) {
+                    return entry.item.categoryId === category.id;
+                }));
                 finishArtworkRequest(key, category);
             }, function () { delete artworkRequests[key]; });
         } else { delete artworkRequests[key]; }
@@ -10403,6 +10409,11 @@ var BuroApp = (function () {
         if (homeHeroTimer) { window.clearTimeout(homeHeroTimer); homeHeroTimer = null; }
         if (homeEnrichmentTimer) { window.clearTimeout(homeEnrichmentTimer); homeEnrichmentTimer = null; }
         enforceLicenceGate();
+        /* Leaving the form, by any way, gives up the connection it started. */
+        if (state.busy && state.screen !== 'SOURCE_FORM' && state.screen !== 'SOURCE_USB_M3U') {
+            connectRequestId += 1;
+            state.busy = false;
+        }
         if (discoverEnrichmentTimer) { window.clearTimeout(discoverEnrichmentTimer); discoverEnrichmentTimer = null; }
         if (state.screen === 'LANGUAGE') { renderLanguageSelection(); }
         else if (state.screen === 'BOOT') { renderBoot(); }
@@ -11554,14 +11565,37 @@ var BuroApp = (function () {
     function connectSource(type) {
         var name = BuroDomain.trim(document.getElementById('source-name').value);
         var source;
-        if (!name || state.busy) { showToast(t('sourceName'), true); return; }
+        var requestId;
+        if (state.busy) { showToast(t('connecting'), false); return; }
+        if (!name) { showToast(t('sourceName'), true); return; }
         try { source = BuroDomain.createSourceMetadata({ name: name, type: type }); }
         catch (error) { showToast(friendlyError(error), true); return; }
         state.busy = true;
+        requestId = ++connectRequestId;
         setFormMessage(t('connecting'), false);
-        if (type === 'XTREAM') { connectXtream(source); }
-        else if (type === 'STALKER') { connectStalker(source); }
-        else { connectM3u(source); }
+        if (type === 'XTREAM') { connectXtream(source, requestId); }
+        else if (type === 'STALKER') { connectStalker(source, requestId); }
+        else { connectM3u(source, requestId); }
+    }
+
+    /* What an attempt already kept for a source that will not exist. */
+    function forgetConnection(source) {
+        try { BuroStorage.secureRemove(source.id); } catch (ignoredSecretCleanup) {}
+        delete stalkerSessions[source.id];
+        delete playlistMemory[source.id];
+    }
+
+    function connectionCurrent(requestId, source) {
+        if (requestId === connectRequestId) { return true; }
+        forgetConnection(source);
+        return false;
+    }
+
+    function connectionFailure(requestId, source, report) {
+        return function (error) {
+            forgetConnection(source);
+            if (requestId === connectRequestId) { report(error); }
+        };
     }
 
     /*
@@ -11589,7 +11623,8 @@ var BuroApp = (function () {
         sourceFailed(error);
     }
 
-    function connectStalker(source) {
+    function connectStalker(source, requestId) {
+        var failed = connectionFailure(requestId, source, stalkerFailed);
         var secret;
         try {
             secret = BuroStalker.credentials({
@@ -11598,25 +11633,28 @@ var BuroApp = (function () {
                 username: document.getElementById('source-username').value,
                 password: document.getElementById('source-password').value
             });
-        } catch (error) { stalkerFailed(error); return; }
+        } catch (error) { failed(error); return; }
         setFormMessage(t('stalkerConnecting'), false);
         BuroStalker.handshake(secret, function (session) {
+            if (!connectionCurrent(requestId, source)) { return; }
             BuroStalker.account(secret, session, function (account) {
-                if (account && account.blocked) { stalkerFailed({ code: 'PORTAL_BLOCKED' }); return; }
+                if (!connectionCurrent(requestId, source)) { return; }
+                if (account && account.blocked) { failed({ code: 'PORTAL_BLOCKED' }); return; }
                 BuroStorage.secureSave(source.id, secret, function () {
+                    if (!connectionCurrent(requestId, source)) { return; }
                     stalkerSessions[source.id] = session;
-                    loadStalkerCategorySets(secret, session, source, ['LIVE', 'MOVIE', 'SERIES'], []);
-                }, stalkerFailed);
-            }, stalkerFailed);
-        }, stalkerFailed);
+                    loadStalkerCategorySets(secret, session, source, ['LIVE', 'MOVIE', 'SERIES'], [], requestId);
+                }, failed);
+            }, failed);
+        }, failed);
     }
 
     /* O adapter já devolve categoria com sourceId e id no mesmo formato do
        resto do app, então aqui só acumulamos os tres tipos de conteudo. */
-    function loadStalkerCategorySets(secret, session, source, remaining, collected) {
+    function loadStalkerCategorySets(secret, session, source, remaining, collected, requestId) {
         fetchStalkerCategorySets(secret, session, source, remaining, collected, function (categories) {
-            persistSource(source, categories, []);
-        }, stalkerFailed);
+            persistSource(source, categories, [], requestId);
+        }, connectionFailure(requestId, source, stalkerFailed));
     }
 
     /*
@@ -11784,7 +11822,8 @@ var BuroApp = (function () {
         }
     }
 
-    function connectXtream(source) {
+    function connectXtream(source, requestId) {
+        var failed = connectionFailure(requestId, source, sourceFailed);
         var secret;
         try {
             secret = BuroXtream.credentials({
@@ -11792,26 +11831,28 @@ var BuroApp = (function () {
                 username: document.getElementById('source-username').value,
                 password: document.getElementById('source-password').value
             });
-        } catch (error) { sourceFailed(error); return; }
+        } catch (error) { failed(error); return; }
         BuroXtream.authenticate(secret, function (account) {
+            if (!connectionCurrent(requestId, source)) { return; }
             rememberPlaylistExpiry(account);
             BuroStorage.secureSave(source.id, secret, function () {
-                loadXtreamCategorySets(secret, source, ['LIVE', 'MOVIE', 'SERIES'], []);
-            }, sourceFailed);
-        }, sourceFailed);
+                loadXtreamCategorySets(secret, source, ['LIVE', 'MOVIE', 'SERIES'], [], requestId);
+            }, failed);
+        }, failed);
     }
 
-    function loadXtreamCategorySets(secret, source, remaining, collected) {
+    function loadXtreamCategorySets(secret, source, remaining, collected, requestId) {
         var contentType;
-        if (!remaining.length) { persistSource(source, collected, []); return; }
+        if (!connectionCurrent(requestId, source)) { return; }
+        if (!remaining.length) { persistSource(source, collected, [], requestId); return; }
         contentType = remaining.shift();
         BuroXtream.loadCategories(secret, contentType, function (categories) {
             categories.forEach(function (category) {
                 category.sourceId = source.id;
                 category.id = BuroDomain.id('category', source.id + ':' + contentType + ':' + category.providerCategoryId);
             });
-            loadXtreamCategorySets(secret, source, remaining, collected.concat(categories));
-        }, sourceFailed);
+            loadXtreamCategorySets(secret, source, remaining, collected.concat(categories), requestId);
+        }, connectionFailure(requestId, source, sourceFailed));
     }
 
     function fetchXtreamCategorySets(secret, source, remaining, collected, success, failure) {
@@ -11873,25 +11914,60 @@ var BuroApp = (function () {
         failure({ code: 'SOURCE_TYPE_UNAVAILABLE' });
     }
 
+    /*
+      Downloads and parses the playlist of a source once, however many callers
+      ask while it is on its way. It can be 16 MB: a page of the catalogue used
+      to fetch one copy for each category without covers, all at the same time.
+    */
+    function readM3uPlaylist(source, secret, success, failure) {
+        var waiters = playlistReaders[source.id];
+        if (waiters) { waiters.push({ success: success, failure: failure }); return; }
+        waiters = playlistReaders[source.id] = [{ success: success, failure: failure }];
+        function settle(outcome, value) {
+            delete playlistReaders[source.id];
+            waiters.forEach(function (waiter) { waiter[outcome](value); });
+        }
+        readM3uSource(source, secret, function (text) {
+            var parsed;
+            try { parsed = BuroM3u.parse(text, source.id); }
+            catch (error) { settle('failure', { code: 'SOURCE_UNRESOLVED' }); return; }
+            playlistMemory[source.id] = parsed.entries;
+            rememberM3uArtwork(parsed.entries);
+            settle('success', parsed.entries);
+        }, function () {
+            settle('failure', { code: source.type === 'LOCAL_M3U' ? 'SOURCE_UNRESOLVED' : 'NETWORK_ERROR' });
+        });
+    }
+
+    function withM3uPlaylist(source, secret, success, failure) {
+        if (playlistMemory[source.id]) { success(playlistMemory[source.id]); return; }
+        readM3uPlaylist(source, secret, success, failure);
+    }
+
     function selectUsbM3u(key) {
         var data = state.screenData || {};
         var selected = (data.files || []).filter(function (file) { return file.key === key; })[0];
         var name;
         var source;
+        var requestId;
+        var failed;
         if (!selected || state.busy) { return; }
         name = BuroDomain.trim(selected.name.replace(/\.(m3u|m3u8)$/i, '')) || 'M3U USB';
         try { source = BuroDomain.createSourceMetadata({ name: name, type: 'LOCAL_M3U' }); }
         catch (error) { showToast(friendlyError(error), true); return; }
         state.busy = true;
+        requestId = ++connectRequestId;
+        failed = connectionFailure(requestId, source, function (error) {
+            state.busy = false; state.screenData = { loading: false, files: [], error: true };
+            render(); showToast(friendlyError(error), true);
+        });
         state.screenData = { loading: true, files: [] }; render();
         BuroUsb.readPlaylist(key, function (text, descriptor) {
             var snapshot;
             var selector;
+            if (!connectionCurrent(requestId, source)) { return; }
             try { snapshot = m3uSnapshot(source, text); }
-            catch (error) {
-                state.busy = false; state.screenData = { loading: false, files: [], error: true };
-                render(); showToast(friendlyError(error), true); return;
-            }
+            catch (error) { failed(error); return; }
             text = null;
             playlistMemory[source.id] = snapshot.parsed.entries;
             rememberM3uArtwork(snapshot.parsed.entries);
@@ -11904,35 +11980,48 @@ var BuroApp = (function () {
             };
             BuroStorage.secureSave(source.id, selector, function () {
                 selector = null;
-                persistSource(source, snapshot.categories, snapshot.items);
-            }, function (error) {
-                selector = null; state.busy = false;
-                state.screenData = { loading: false, files: [], error: true };
-                render(); showToast(friendlyError(error), true);
-            });
-        }, function (error) {
-            state.busy = false; state.screenData = { loading: false, files: [], error: true };
-            render(); showToast(friendlyError(error), true);
-        });
+                persistSource(source, snapshot.categories, snapshot.items, requestId);
+            }, function (error) { selector = null; failed(error); });
+        }, failed);
     }
 
-    function connectM3u(source) {
+    function connectM3u(source, requestId) {
+        var failed = connectionFailure(requestId, source, sourceFailed);
         var url = BuroDomain.trim(document.getElementById('source-playlist').value);
-        if (!/^https?:\/\//i.test(url)) { sourceFailed({ code: 'SERVER_URL_INVALID' }); return; }
+        if (!/^https?:\/\//i.test(url)) { failed({ code: 'SERVER_URL_INVALID' }); return; }
         BuroNetwork.text({ url: url, maxBytes: 16 * 1024 * 1024, timeoutMs: 30000 }, function (text) {
             var snapshot;
+            if (!connectionCurrent(requestId, source)) { return; }
             try { snapshot = m3uSnapshot(source, text); }
-            catch (error) { sourceFailed(error); return; }
+            catch (error) { failed(error); return; }
             playlistMemory[source.id] = snapshot.parsed.entries;
             rememberM3uArtwork(snapshot.parsed.entries);
             source.channelCount = snapshot.items.length;
             BuroStorage.secureSave(source.id, m3uSecretWithGuide({ url: url }, snapshot.parsed), function () {
-                persistSource(source, snapshot.categories, snapshot.items);
-            }, sourceFailed);
-        }, sourceFailed);
+                persistSource(source, snapshot.categories, snapshot.items, requestId);
+            }, failed);
+        }, failed);
     }
 
-    function finishSourceRefresh(requestId, source, categories, items, replaceAllItems, parsedEntries, refreshDraft) {
+    /* Ends the refresh on every screen that was waiting for it. */
+    function settleSourceRefresh(error, success) {
+        var drafts = activeSourceRefresh ? activeSourceRefresh.drafts : [];
+        activeSourceRefresh = null;
+        drafts.forEach(function (draft) {
+            draft.refreshing = false;
+            draft.refreshError = error ? friendlyError(error) : null;
+            draft.refreshSuccess = Boolean(success);
+        });
+        return drafts;
+    }
+
+    function failSourceRefresh(error) {
+        var drafts = settleSourceRefresh(error, false);
+        render();
+        if (drafts.indexOf(topbarSourceRefresh) >= 0) { showToast(topbarSourceRefresh.refreshError, true); }
+    }
+
+    function finishSourceRefresh(requestId, source, categories, items, replaceAllItems, parsedEntries) {
         var updated;
         if (requestId !== sourceRefreshRequestId) { return; }
         try {
@@ -11944,13 +12033,7 @@ var BuroApp = (function () {
                 createdAt: source.createdAt,
                 updatedAt: Date.now()
             });
-        } catch (metadataError) {
-            refreshDraft.refreshing = false;
-            refreshDraft.refreshError = friendlyError(metadataError);
-            render();
-            if (refreshDraft === topbarSourceRefresh) { showToast(refreshDraft.refreshError, true); }
-            return;
-        }
+        } catch (metadataError) { failSourceRefresh(metadataError); return; }
         BuroStorage.replaceSourceCatalogue(updated, categories, items, replaceAllItems, function (result) {
             var removed = {};
             var categoryIds = {};
@@ -11991,9 +12074,7 @@ var BuroApp = (function () {
             });
             refreshActiveReferences();
             refreshCatalogueShelves();
-            refreshDraft.refreshing = false;
-            refreshDraft.refreshError = null;
-            refreshDraft.refreshSuccess = replaceAllItems;
+            settleSourceRefresh(null, replaceAllItems);
             render();
             retryPendingSharedTitle();
             if (updated.type === 'XTREAM') {
@@ -12003,10 +12084,7 @@ var BuroApp = (function () {
             } else { showToast(t('sourceRefreshed'), false); }
         }, function (error) {
             if (requestId !== sourceRefreshRequestId) { return; }
-            refreshDraft.refreshing = false;
-            refreshDraft.refreshError = friendlyError(error);
-            render();
-            if (refreshDraft === topbarSourceRefresh) { showToast(refreshDraft.refreshError, true); }
+            failSourceRefresh(error);
         }, replaceAllItems ? function (previousRows) {
             return BuroM3u.movedItems(previousRows, parsedEntries || []);
         } : null);
@@ -12044,8 +12122,19 @@ var BuroApp = (function () {
         var requestId;
         var resumeOnFailure = false;
         var sync;
-        if (!source || draft.refreshing) { return; }
+        if (!source) { return; }
         draft.sourceId = source.id;
+        if (activeSourceRefresh && activeSourceRefresh.sourceId === source.id) {
+            /* The same request answers both screens. */
+            if (activeSourceRefresh.drafts.indexOf(draft) < 0) {
+                activeSourceRefresh.drafts.push(draft);
+                draft.refreshing = true;
+                draft.refreshError = null;
+                draft.refreshSuccess = false;
+                render();
+            }
+            return;
+        }
         if (source.type === 'XTREAM') {
             sync = catalogueSyncStatus(source);
             if (sync && sync.state === 'RUNNING') { resumeOnFailure = BuroCatalogueSync.cancel(); }
@@ -12056,30 +12145,31 @@ var BuroApp = (function () {
             if (fromTopbar) { showToast(draft.refreshError, true); }
             return;
         }
+        /* The refresh of another source is given up here, and the callbacks it
+           still has pending return without touching the screen that shows it. */
+        settleSourceRefresh(null, false);
         requestId = ++sourceRefreshRequestId;
+        activeSourceRefresh = { sourceId: source.id, drafts: [draft] };
         draft.refreshing = true;
         draft.refreshError = null;
         draft.refreshSuccess = false;
         render();
         function failed(error) {
             if (requestId !== sourceRefreshRequestId) { return; }
-            draft.refreshing = false;
-            draft.refreshError = friendlyError(error);
-            render();
-            if (fromTopbar) { showToast(draft.refreshError, true); }
+            failSourceRefresh(error);
             if (resumeOnFailure) { startXtreamHydration(source, false); }
         }
         if (source.type === 'XTREAM') {
             BuroXtream.authenticate(secret, function (account) {
                 rememberPlaylistExpiry(account);
                 fetchXtreamCategorySets(secret, source, ['LIVE', 'MOVIE', 'SERIES'], [], function (categories) {
-                    finishSourceRefresh(requestId, source, categories, [], false, null, draft);
+                    finishSourceRefresh(requestId, source, categories, [], false, null);
                 }, failed);
             }, failed);
         } else if (source.type === 'STALKER') {
             withStalkerSession(source, secret, function (session) {
                 fetchStalkerCategorySets(secret, session, source, ['LIVE', 'MOVIE', 'SERIES'], [], function (categories) {
-                    finishSourceRefresh(requestId, source, categories, [], false, null, draft);
+                    finishSourceRefresh(requestId, source, categories, [], false, null);
                 }, failed);
             }, failed);
         } else if (source.type === 'REMOTE_M3U' || source.type === 'LOCAL_M3U') {
@@ -12093,7 +12183,7 @@ var BuroApp = (function () {
                     updatedSecret = null;
                     forgetPlaylistGuide(source.id);
                     finishSourceRefresh(requestId, source, snapshot.categories, snapshot.items, true,
-                        snapshot.parsed.entries, draft);
+                        snapshot.parsed.entries);
                 }, function (error) { updatedSecret = null; failed(error); });
             }, failed);
         } else { failed(new Error('SOURCE_TYPE_UNAVAILABLE')); }
@@ -12104,8 +12194,14 @@ var BuroApp = (function () {
         refreshSource(state.activeSource, true);
     }
 
-    function persistSource(source, categories, items) {
+    function persistSource(source, categories, items, requestId) {
+        if (!connectionCurrent(requestId, source)) { return; }
         BuroStorage.replaceSourceCatalogue(source, categories, items, true, function () {
+            if (!connectionCurrent(requestId, source)) {
+                /* Given up while it was being written: take it out again. */
+                BuroStorage.deleteSourceData(source.id, function () {}, function () {});
+                return;
+            }
             state.sources.push(source);
             state.categories = state.categories.concat(categories);
             state.items = state.items.concat(items);
@@ -12125,10 +12221,7 @@ var BuroApp = (function () {
               quem apertou o botao quer o que o provedor tem agora.
             */
             startXtreamHydration(source, true);
-        }, function (error) {
-            try { BuroStorage.secureRemove(source.id); } catch (ignoredSecretCleanup) {}
-            sourceFailed(error);
-        });
+        }, connectionFailure(requestId, source, sourceFailed));
     }
 
     function sourceFailed(error) {
@@ -13788,19 +13881,11 @@ var BuroApp = (function () {
         if (entry) { success(entry.streamUrl); return; }
         try { secret = knownSecret || BuroStorage.secureGet(source.id); }
         catch (error) { failure({ code: 'SOURCE_UNRESOLVED' }); return; }
-        readM3uSource(source, secret, function (text) {
-            var parsed;
-            var resolvedEntry;
-            try { parsed = BuroM3u.parse(text, source.id); }
-            catch (error) { failure({ code: 'SOURCE_UNRESOLVED' }); return; }
-            playlistMemory[source.id] = parsed.entries;
-            rememberM3uArtwork(parsed.entries);
-            resolvedEntry = matchingM3uEntry(parsed.entries, item);
+        readM3uPlaylist(source, secret, function (current) {
+            var resolvedEntry = matchingM3uEntry(current, item);
             if (!resolvedEntry) { failure({ code: 'SOURCE_UNRESOLVED' }); return; }
             success(resolvedEntry.streamUrl);
-        }, function () {
-            failure({ code: source.type === 'LOCAL_M3U' ? 'SOURCE_UNRESOLVED' : 'NETWORK_ERROR' });
-        });
+        }, failure);
     }
 
     function resolveM3uPlayback(source, secret, item, startPositionMs) {
