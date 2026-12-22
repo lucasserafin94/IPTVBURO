@@ -67,7 +67,7 @@ process.stdout.write('\nA regra esta ligada aos ecras\n');
 check('a sinopse do detalhe passa pela regra',
     source.indexOf("escapeHtml(usableSynopsis(details.plot) || t('noSynopsis'))") >= 0);
 check('o cartao de partilha tambem',
-    (source.match(/description: usableSynopsis\(details\.plot\)/g) || []).length === 2);
+    (source.match(/description: usableSynopsis\(details\.plot\)/g) || []).length === 1);
 
 process.stdout.write('\n');
 if (failures.length) {

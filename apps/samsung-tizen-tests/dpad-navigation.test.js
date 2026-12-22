@@ -2007,8 +2007,8 @@ async function run() {
     homeScrollBeforeDetails.scrollTop = 480;
     window.BuroApp._activate(homeDetailOrigin);
     check('detalhes de filme exibem estado de carregamento próprio', Boolean(window.document.querySelector('.catalogue-loading')));
-    movieDetailRequests[0].failure({ code: 'NETWORK_ERROR' });
-    check('falha nos detalhes oferece retry sem voltar silenciosamente ao catálogo',
+    movieDetailRequests[0].failure({ code: 'AUTH_REJECTED' });
+    check('acesso recusado nos detalhes oferece retry sem voltar silenciosamente ao catálogo',
         Boolean(window.document.querySelector('[data-action="catalogue-retry"]')) && window.BuroApp.state.screenData.kind === 'catalogue-error');
     window.BuroApp._activate(window.document.querySelector('[data-action="catalogue-retry"]'));
     var detailedMovieId = window.BuroApp.state.screenData.parent.id;

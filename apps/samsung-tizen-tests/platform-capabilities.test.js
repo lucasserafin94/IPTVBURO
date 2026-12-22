@@ -179,14 +179,13 @@ check('a nota de capas descreve o cache em USB que existe',
     }) && appSource('app.js').indexOf('BuroArtworkCache') >= 0);
 
 /*
-  Cast de fluxo continua impossivel e a nota deve continuar dizendo isso. O que
-  ela nao pode mais dizer e que a TV nao oferece nada: 'Enviar a tela' existe e
-  manda a identidade do titulo, como no Windows.
+  Cast de fluxo continua impossivel e a nota deve continuar dizendo isso. O
+  "Enviar a tela" saiu do aplicativo: nenhum aparelho sabia buscar o titulo que
+  ele publicava, e o QR de compartilhar ao lado ja o abre no celular.
 */
-check('a nota de Cast separa o fluxo, impossivel, do envio de titulo, que existe',
-    manifest.notes.some(function (note) {
-        return /BURO Cast/i.test(note) && /Enviar a tela|Enviar à tela/i.test(note);
-    }) && appSource('app.js').indexOf('send-to-screen') >= 0);
+check('a nota de Cast diz que o fluxo e impossivel, e a ficha oferece compartilhar',
+    manifest.notes.some(function (note) { return /BURO Cast/i.test(note) && /NAO esta implementado/i.test(note); }) &&
+    appSource('app.js').indexOf("actionGlyph('share'") >= 0);
 
 /*
   Voz declarada e voz implementada.

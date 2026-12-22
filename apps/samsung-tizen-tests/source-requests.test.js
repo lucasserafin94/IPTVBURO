@@ -122,7 +122,7 @@ async function abandonedConnection() {
     toast = h.select(window, '#toast').textContent;
     check('apertar Conectar outra vez diz que está conectando', logins.length === 1 &&
         toast === window.BuroI18n.t('connecting'));
-    h.press(window, 'BACK');
+    h.press(window, 'RETURN');
     h.show(window, 'HOME');
     logins[0].success({ status: 'Active' });
     await h.pause(80);

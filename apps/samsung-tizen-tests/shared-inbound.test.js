@@ -187,6 +187,38 @@ async function run() {
         !window.BuroApp._pendingSharedTitle() &&
         (window.localStorage.getItem('iptvburo.preferences.v1') || '').indexOf(identity) === -1);
 
+    /*
+      getRequestedAppControl() keeps answering with the last link for as long as
+      the application runs, so each return to it used to open the film again.
+    */
+    window.__setRequestedUri(appUri + '&request=third');
+    window.dispatchEvent(new window.Event('appcontrol'));
+    await waitFor(function () { return !window.BuroApp._pendingSharedTitle(); }, 4000);
+    window.BuroApp.state.section = 'SETTINGS';
+    window.BuroApp.state.screenData = null;
+    window.BuroApp.render();
+    window.document.dispatchEvent(new window.Event('visibilitychange'));
+    window.dispatchEvent(new window.Event('focus'));
+    await new Promise(function (resolve) { setTimeout(resolve, 300); });
+    check('voltar ao aplicativo nao reabre um titulo ja mostrado',
+        window.BuroApp.state.section === 'SETTINGS' && !window.BuroApp.state.screenData);
+    window.dispatchEvent(new window.Event('appcontrol'));
+    await waitFor(function () {
+        return window.BuroApp.state.screenData && window.BuroApp.state.screenData.kind === 'movie';
+    }, 4000).catch(function () {});
+    check('o mesmo link aberto de novo pelo telefone volta a mostrar o titulo',
+        Boolean(window.BuroApp.state.screenData) && window.BuroApp.state.screenData.parent.id === localItem.id);
+    window.BuroApp.state.section = 'SETTINGS';
+    window.BuroApp.state.screenData = null;
+    window.BuroApp.render();
+    window.dispatchEvent(new window.Event('focus'));
+    window.__setRequestedUri(appUri + '&request=fourth');
+    await waitFor(function () {
+        return window.BuroApp.state.screenData && window.BuroApp.state.screenData.kind === 'movie';
+    }, 4000).catch(function () {});
+    check('um link novo que chega logo depois da volta continua sendo recebido',
+        Boolean(window.BuroApp.state.screenData) && window.BuroApp.state.screenData.parent.id === localItem.id);
+
     check('URI hostil e ignorada sem substituir a navegacao atual',
         !window.BuroApp._receiveRequestedAppControl('https://evil.test/?id=' + encodeURIComponent(identity) + '&t=Teste') &&
         window.BuroApp.state.screenData.parent.id === localItem.id);

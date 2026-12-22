@@ -1,15 +1,10 @@
 /*
-  "Enviar à tela": mandar um título da TV para o celular ou o computador.
+  Mandar um título da TV para o celular: um caminho só, e que funciona.
 
-  Pedido do usuário com captura da ficha, 2026-08-22: a barra tinha Favoritar,
-  Lembrete, Trailer e Compartilhar, e faltava esta.
-
-  Cast não existe no Tizen Web Runtime — não há como abrir um socket à espera.
-  Mas o aplicativo do Windows também não transmite fluxo: ele entrega a
-  identidade do título e a outra ponta abre da lista dela, "so the other end
-  plays from its own list and this machine's credentials stay here". Isso a TV
-  pode fazer, pelo mesmo pareamento por código que já traz chaves do celular —
-  aqui no sentido inverso.
+  A ficha tinha "Enviar à tela" ao lado de "Compartilhar". Ele publicava o
+  título sob um código que nenhum aparelho sabia buscar: a página /parear só
+  envia, e recusa um código que já tem conteúdo. O botão nunca abriu nada e
+  saiu; o QR de compartilhar, ao lado, abre o título no celular.
 
   O que este teste guarda acima de tudo: o que sai da TV. Uma tela que exporta
   um título não pode exportar junto o endereço do provedor nem a senha.
@@ -153,9 +148,9 @@ function openMovieDetails(window) {
 
 async function run() {
     var window;
-    var submitted;
+    var shared;
 
-    process.stdout.write('A ficha oferece enviar o título a outro aparelho\n');
+    process.stdout.write('A ficha do filme\n');
     window = loadApp();
     await reachShell(window);
     await openMovieDetails(window);
@@ -179,79 +174,29 @@ async function run() {
         ((window.document.querySelector('.detail-credit-card') || {}).textContent || '')
             .indexOf('Canadá') < 0);
 
-    check('a barra de ações tem "Enviar à tela"',
-        Boolean(window.document.querySelector('[data-action="send-to-screen"]')));
-    check('e ela é alcançável pelo D-pad',
-        window.document.querySelector('[data-action="send-to-screen"]')
-            .classList.contains('focusable'));
-    /* A ordem dos glifos acompanha o Android, com compartilhar por último —
-       `reminders-app.test.js` verifica isso, e a nova ação não pode alterá-la. */
-    check('compartilhar continua sendo o último glifo',
+    check('a barra de ações não oferece um envio que ninguém recebe',
+        !window.document.querySelector('[data-action="send-to-screen"]'));
+    /* A ordem dos glifos acompanha o Android, com compartilhar por último. */
+    check('compartilhar é o último glifo, ao alcance do D-pad',
         (function () {
-            var glyphs = Array.prototype.slice.call(
-                window.document.querySelectorAll('.detail-action-bar [data-action]')
-            ).map(function (node) { return node.getAttribute('data-action'); });
-            return glyphs[glyphs.length - 1] === 'share' &&
-                glyphs.indexOf('send-to-screen') === glyphs.length - 2;
+            var glyphs = window.document.querySelectorAll('.detail-action-bar [data-action]');
+            var last = glyphs[glyphs.length - 1];
+            return last.getAttribute('data-action') === 'share' && last.classList.contains('focusable');
         }()));
 
-    process.stdout.write('Publicar o título rende um código para o outro aparelho\n');
+    process.stdout.write('Compartilhar mostra o QR, e o que sai é só o título\n');
     calls.length = 0;
-    activate(window, '[data-action="send-to-screen"]');
-    await waitFor(function () {
-        return Boolean(window.document.querySelector('.pair-code'));
-    }, 8000);
-    check('a TV pediu um código do tipo certo',
-        calls[0].url.indexOf('/v1/pair/start') > 0 && calls[0].body.kind === 'open_title');
-    check('e publicou o título sob esse código',
-        calls[1].url.indexOf('/v1/pair/submit') > 0 && calls[1].body.code === '482913');
-    check('os seis dígitos aparecem na tela',
-        window.document.querySelector('.pair-code').textContent === '482913');
-    check('com QR, para não ser preciso digitar o endereço',
-        Boolean(window.document.querySelector('.pair-qr svg')));
-    check('e o endereço por extenso, para quem não lê o QR',
-        window.document.querySelector('.pair-url').textContent.indexOf('/parear') > 0);
-    /*
-      Nada de espera: publicado o código, o lado da TV terminou. Mostrar
-      "aguardando" seria anunciar uma espera que não existe.
-    */
-    check('a tela não finge esperar por algo',
-        !window.document.querySelector('.pair-waiting'));
-
-    process.stdout.write('O que sai da TV é o título, e nada mais\n');
-    submitted = JSON.stringify(calls[1].body);
-    /*
-      O ponto do teste. Uma tela que exporta um título não pode exportar junto
-      o endereço do provedor, o usuário ou a senha — é o mesmo motivo pelo qual
-      o Windows manda a identidade e nunca o fluxo.
-    */
-    check('o endereço do provedor não viaja',
-        submitted.indexOf('provider.test') < 0);
+    activate(window, '[data-action="share"]');
+    shared = JSON.stringify(window.BuroApp.state.screenData);
+    check('a tela traz o QR do título', window.BuroApp.state.screen === 'SHARE' &&
+        Boolean(window.document.querySelector('.share-page svg')));
+    check('sem pedir código a servidor nenhum', calls.length === 0);
+    check('o endereço do provedor não viaja', shared.indexOf('provider.test') < 0);
     check('usuário e senha não viajam',
-        submitted.indexOf('meuusuario') < 0 && submitted.indexOf('minhasenha') < 0);
-    check('nem o id interno do item, que só vale nesta TV',
-        submitted.indexOf('item-duna') < 0);
+        shared.indexOf('meuusuario') < 0 && shared.indexOf('minhasenha') < 0);
+    check('nem o id interno do item, que só vale nesta TV', shared.indexOf('item-duna') < 0);
     check('o que viaja identifica o título pelo nome e pelo ano',
-        submitted.indexOf('Duna') > 0 && submitted.indexOf('2021') > 0);
-
-    process.stdout.write('O servidor fora do ar não deixa a tela vazia\n');
-    window.close();
-    calls.length = 0;
-    window = loadApp();
-    await reachShell(window);
-    await openMovieDetails(window);
-    window.BuroNetwork.json = function (options, success, failure) {
-        window.setTimeout(function () { failure({ code: 'NETWORK', status: 0 }); }, 0);
-        return { abort: function () {} };
-    };
-    activate(window, '[data-action="send-to-screen"]');
-    await waitFor(function () {
-        return Boolean(window.document.querySelector('.empty-state'));
-    }, 8000);
-    check('a falha vira mensagem, e não uma tela em branco',
-        Boolean(window.document.querySelector('.empty-state')));
-    check('e o usuário continua com uma saída',
-        Boolean(window.document.querySelector('[data-action="back"]')));
+        shared.indexOf('Duna') > 0 && shared.indexOf('2021') > 0);
     window.close();
 
     process.stdout.write('\n');

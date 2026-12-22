@@ -5929,63 +5929,6 @@ var BuroApp = (function () {
         if (payload) { pushScreen('SHARE', payload); }
     }
 
-    /*
-      Manda este titulo para o celular ou o computador.
-
-      O que viaja e a identidade do titulo, nunca o video nem a credencial da
-      fonte — a outra ponta abre da lista dela. E a mesma decisao do
-      aplicativo do Windows, que tambem nao transmite fluxo.
-
-      Reaproveita `BuroShare.build`, entao o que sai daqui e exatamente o que o
-      QR de compartilhar ja mostrava: titulo, ano, arte publica e sinopse, com
-      `publicArtwork` recusando qualquer coisa que nao seja host publico.
-    */
-    function sendTitleToScreen(itemId) {
-        var data = state.screenData;
-        var item = data && data.parent;
-        var details = data && data.details || {};
-        var metadata;
-        var payload;
-        if (!item || item.id !== itemId || (data.kind !== 'movie' && data.kind !== 'series')) { return; }
-        metadata = tmdbDetailsMemory[item.id] || {};
-        payload = BuroShare.build({
-            kind: data.kind === 'series' ? 'SERIES' : 'MOVIE',
-            title: details.title || item.name, year: shareYear(item, details),
-            artworkUrl: metadata.posterUrl || artworkFor(item), description: usableSynopsis(details.plot)
-        });
-        if (!payload) { return; }
-        startSendToScreen(payload);
-    }
-
-    /*
-      Pede um codigo e espera o outro aparelho reivindica-lo.
-
-      Sentido inverso do pareamento de chaves: la a TV espera receber, aqui ela
-      publica e o celular busca. O mesmo `open_title` do servidor atende os
-      dois, e o codigo continua valendo cinco minutos.
-    */
-    function startSendToScreen(payload) {
-        cancelPairing();
-        pushScreen('SEND_TO_SCREEN', { title: payload.title, year: payload.year, sending: true });
-        pairingRequest = BuroPairing.publish('open_title', payload.webUrl, {
-            code: function (code, seconds) {
-                if (state.screen !== 'SEND_TO_SCREEN') { return; }
-                state.screenData = {
-                    title: payload.title, year: payload.year, code: code, seconds: seconds
-                };
-                render();
-            },
-            failure: function (error) {
-                if (state.screen !== 'SEND_TO_SCREEN') { return; }
-                state.screenData = {
-                    title: payload.title, year: payload.year,
-                    error: (error && error.code) || 'PAIRING_FAILED'
-                };
-                render();
-            }
-        });
-    }
-
     function renderShare() {
         var value = state.screenData;
         var qr = value && value.qr;
@@ -8707,46 +8650,6 @@ var BuroApp = (function () {
         shell(body, t(titleKey), true);
     }
 
-    /*
-      A tela do "Enviar a tela": o codigo que o outro aparelho vai abrir.
-
-      Mesma forma da tela de parear — QR, endereco por extenso e os seis
-      digitos — porque e o mesmo gesto visto do outro lado: la o celular manda
-      para a TV, aqui a TV manda para o celular. O QR ja leva o codigo no
-      endereco, entao quem aponta a camera chega com o campo preenchido.
-
-      Nao ha espera: publicado o codigo, o lado da TV terminou. Por isso a tela
-      nao mostra "aguardando" — seria uma espera que nao existe.
-    */
-    function renderSendToScreen() {
-        var data = state.screenData || {};
-        var heading = data.title ? data.title + (data.year ? ' (' + data.year + ')' : '') : '';
-        var body;
-        if (data.error) {
-            body = emptyState('!', t(data.error === 'PAIRING_EXPIRED' ? 'pairExpired' : 'pairFailed'),
-                t('castHint'), 'back', t('back'));
-        } else if (!data.code) {
-            body = '<div class="search-loading"><span class="boot-indicator"></span><p>' +
-                escapeHtml(t('pairStarting')) + '</p></div>';
-        } else {
-            body = '<div class="pair-panel">' +
-                (heading ? '<p class="form-note">' +
-                    escapeHtml(t('castSending').replace('{title}', heading)) + '</p>' : '') +
-                '<div class="pair-body">' + pairQrHtml(data.code) +
-                '<ol class="pair-steps">' +
-                '<li><span>' + escapeHtml(t('pairStep1')) + '</span><strong class="pair-url">' +
-                escapeHtml(BuroPairing.phoneUrl()) + '</strong></li>' +
-                '<li><span>' + escapeHtml(t('pairStep2')) + '</span><strong class="pair-code">' +
-                escapeHtml(data.code) + '</strong></li>' +
-                '<li><span>' + escapeHtml(t('castStep3')) + '</span></li></ol></div>' +
-                '<p class="form-note">' + escapeHtml(t('pairExpiresIn').replace('{minutes}',
-                    Math.max(1, Math.round((Number(data.seconds) || 300) / 60)))) + '</p>' +
-                '<div class="action-row"><button class="button ghost focusable" data-action="back">' +
-                t('back') + '</button></div></div>';
-        }
-        shell(body, t('castAction'), true);
-    }
-
     function startPairing(kind) {
         cancelPairing();
         pushScreen('PAIRING', { kind: kind });
@@ -9005,7 +8908,7 @@ var BuroApp = (function () {
             if (!item || (item.contentType !== 'MOVIE' && item.contentType !== 'SERIES')) { return matches; }
             key = item.contentType + ':' + titleComparable(item.name);
             credit = wanted[key];
-            if (credit && (!credit.year || !item.year || Number(credit.year) === Number(item.year)) && !matches[personCreditKey(credit)]) {
+            if (credit && itemVisible(item) && (!credit.year || !item.year || Number(credit.year) === Number(item.year)) && !matches[personCreditKey(credit)]) {
                 matches[personCreditKey(credit)] = item;
             }
             return matches;
@@ -9069,13 +8972,39 @@ var BuroApp = (function () {
         });
     }
 
+    /*
+      Opens a title that a scan of the whole database found. On a large list it
+      is usually not among the titles in memory, where the detail screens look.
+      `opening` runs only when the title does open, so that no return point is
+      left behind for a screen that never appeared.
+    */
+    function openLibraryTitle(item, originSection, opening) {
+        var found;
+        if (item) { mergeItems([item]); }
+        found = item ? findItemAndSource(item.id) : {};
+        if (!found.item || !found.source || !itemVisible(found.item)) {
+            render(); showToast(t('subscriptionsLocalGone'), true); return;
+        }
+        if (found.item.contentType === 'SERIES' && found.source.type !== 'XTREAM') {
+            render(); showToast(t('unavailable'), true); return;
+        }
+        opening();
+        if (found.item.contentType === 'SERIES') { openSeriesById(found.item.id, originSection); }
+        else { openMovieDetails(found.item.id, originSection); }
+    }
+
     function openPersonLocal(itemId) {
-        var found = findItemAndSource(itemId);
-        personReturnData = state.screenData;
-        state.screen = 'SHELL';
-        if (!found.item) { state.section = 'MOVIES'; state.screenData = null; render(); return; }
-        if (found.item.contentType === 'SERIES') { openSeriesById(itemId, 'MOVIES'); }
-        else { openMovieDetails(itemId, 'MOVIES'); }
+        var personData = state.screenData;
+        var known = findItemAndSource(itemId).item;
+        function openItem(item) {
+            if (state.screen !== 'PERSON' || state.screenData !== personData) { return; }
+            openLibraryTitle(item, 'MOVIES', function () {
+                personReturnData = personData;
+                state.screen = 'SHELL';
+            });
+        }
+        if (known) { openItem(known); return; }
+        BuroStorage.get('items', itemId, openItem, function () { openItem(null); });
     }
 
     function subscriptionTitleKey(title) {
@@ -9806,7 +9735,7 @@ var BuroApp = (function () {
 
         BuroStorage.fold('items', function (match, item) {
             if (match || !item || item.contentType !== wantedType) { return match; }
-            if (titleComparable(item.name) !== wantedName) { return null; }
+            if (titleComparable(item.name) !== wantedName || !itemVisible(item)) { return null; }
             if (title.year && item.year && Number(title.year) !== Number(item.year)) { return null; }
             return item;
         }, null, function (match) {
@@ -9869,7 +9798,9 @@ var BuroApp = (function () {
       getRequestedAppControl() refletir o pedido novo. Repetimos somente essa
       leitura local por no maximo um segundo; nada e persistido nem registrado.
     */
-    function receiveRequestedAppControlEvent() {
+    function receiveRequestedAppControlEvent() { pollRequestedAppControl(false); }
+
+    function pollRequestedAppControl(resuming) {
         var receiveId = ++appControlReceiveId;
         var attempts = 0;
         if (appControlReceiveTimer) {
@@ -9879,7 +9810,10 @@ var BuroApp = (function () {
         function attempt() {
             if (receiveId !== appControlReceiveId) { return; }
             attempts += 1;
-            if (receiveRequestedAppControl() || attempts >= 9) {
+            /* Coming back to the application is not a new request, and the last
+               one is still there to be read: only another link counts. */
+            if ((!(resuming && requestedAppControlUri() === lastRequestedAppControlUri) &&
+                    receiveRequestedAppControl()) || attempts >= 9) {
                 appControlReceiveTimer = null;
                 return;
             }
@@ -9890,7 +9824,9 @@ var BuroApp = (function () {
 
     function receiveRequestedAppControlOnResume() {
         if (typeof document.hidden === 'boolean' && document.hidden) { return; }
-        receiveRequestedAppControlEvent();
+        /* An event is already waiting for its link: do not take its place. */
+        if (appControlReceiveTimer) { return; }
+        pollRequestedAppControl(true);
     }
 
     function findSimilarLocal(title, success, failure) {
@@ -9934,18 +9870,14 @@ var BuroApp = (function () {
                 return;
             }
             data.similarOpeningKey = null;
-            similarTitleReturnStack.push(returned);
-            if (found.item.contentType === 'SERIES') { openSeriesById(found.item.id, 'SIMILAR'); }
-            else { openMovieDetails(found.item.id, 'SIMILAR'); }
+            openLibraryTitle(found.item, 'SIMILAR', function () { similarTitleReturnStack.push(returned); });
             return;
         }
         findSimilarLocal(title, function (local) {
             if (state.screenData !== data || data.similarOpeningKey !== key) { return; }
             data.similarOpeningKey = null;
             if (local) {
-                similarTitleReturnStack.push(returned);
-                if (local.contentType === 'SERIES') { openSeriesById(local.id, 'SIMILAR'); }
-                else { openMovieDetails(local.id, 'SIMILAR'); }
+                openLibraryTitle(local, 'SIMILAR', function () { similarTitleReturnStack.push(returned); });
                 return;
             }
             state.screen = 'SHELL';
@@ -10438,7 +10370,6 @@ var BuroApp = (function () {
         else if (state.screen === 'PAIRING') { renderPairing(); }
         else if (state.screen === 'DEVICE_CODE') { renderDeviceCode(); }
         else if (state.screen === 'DIAGNOSTICS') { renderDiagnostics(); }
-        else if (state.screen === 'SEND_TO_SCREEN') { renderSendToScreen(); }
         else if (state.screen === 'CRITICS_GUIDE') { renderCriticsGuide(); }
         else if (state.screen === 'STORAGE_SETTINGS') { renderStorageSettings(); }
         else if (state.screen === 'NOTIFICATIONS') { renderNotifications(); }
@@ -13113,20 +13044,6 @@ var BuroApp = (function () {
         if (trailerId && BuroTrailer.available()) {
             glyphs += actionGlyph('trailer', item.id, '▷', t('trailer'), false);
         }
-        /*
-          Enviar a tela: manda *qual titulo*, nunca o video.
-
-          Cast nao existe no Tizen Web Runtime — nao ha como abrir um socket a
-          espera. Mas o aplicativo do Windows tambem nao transmite fluxo: ele
-          entrega a identidade do titulo e a outra ponta o abre da lista dela,
-          "so the other end plays from its own list and this machine's
-          credentials stay here". Isso a TV pode fazer, pelo mesmo pareamento por
-          codigo que ja traz chaves do celular — aqui no sentido inverso.
-
-          Fica antes de compartilhar: a ordem dos glifos acompanha o Android e
-          `reminders-app.test.js` verifica que compartilhar e o ultimo.
-        */
-        glyphs += actionGlyph('send-to-screen', item.id, '⇥', t('castAction'), false);
         glyphs += actionGlyph('share', item.id, '↗', t('share'), false);
         /*
           A volta nao esta aqui: ela e desenhada por `detailBackBar()`, no topo
@@ -13641,17 +13558,29 @@ var BuroApp = (function () {
         return { item: item, source: source };
     }
 
+    /*
+      The details and the guide come from their own endpoints, and a title plays
+      without either. Only a refused login stops here: playback would be refused
+      too.
+    */
+    function detailRequestFailed(requestId, error, showWithout) {
+        if (!catalogueRequestCurrent(requestId)) { return; }
+        if (error && (error.code || error.message) === 'AUTH_REJECTED') { failCatalogueRequest(requestId, error); return; }
+        showWithout();
+    }
+
     function openMovieDetails(itemId, originOverride) {
         var found = findItemAndSource(itemId);
         var secret;
         var originSection = originOverride || state.section;
         var requestId;
+        function showWithoutDetails() {
+            state.screenData = { kind: 'movie', parent: found.item, details: { title: found.item.name }, originSection: originSection };
+            focusIndex = 0; render(); enrichTitleFromTmdb(found.item, false);
+        }
         if (!found.item || !found.source) { return; }
         state.section = 'MOVIES';
-        if (found.source.type !== 'XTREAM') {
-            state.screenData = { kind: 'movie', parent: found.item, details: { title: found.item.name }, originSection: originSection };
-            focusIndex = 0; render(); enrichTitleFromTmdb(found.item, false); return;
-        }
+        if (found.source.type !== 'XTREAM') { showWithoutDetails(); return; }
         requestId = beginCatalogueRequest('movie', 'MOVIE', { parent: found.item, originSection: originSection });
         try { secret = BuroStorage.secureGet(found.source.id); }
         catch (error) { failCatalogueRequest(requestId, error); return; }
@@ -13661,7 +13590,7 @@ var BuroApp = (function () {
             rememberDetailBackdrop(found.item.id, backdropUrl);
             state.screenData = { kind: 'movie', parent: found.item, details: details, originSection: originSection };
             focusIndex = 0; render(); enrichTitleFromTmdb(found.item, false);
-        }, function (error) { failCatalogueRequest(requestId, error); });
+        }, function (error) { detailRequestFailed(requestId, error, showWithoutDetails); });
     }
 
     function openSeriesById(itemId, originOverride) {
@@ -13676,24 +13605,26 @@ var BuroApp = (function () {
         var secret;
         var originSection = originOverride || state.section;
         var requestId;
+        function showSchedule(schedule) {
+            state.screenData = { kind: 'live', parent: found.item, schedule: schedule, originSection: originSection };
+            focusIndex = 0; render();
+        }
         if (!found.item || !found.source) { return; }
         state.section = 'LIVE';
         if (found.source.type === 'REMOTE_M3U' || found.source.type === 'LOCAL_M3U') {
             openM3uLiveDetails(found.item, found.source, originSection);
             return;
         }
-        if (found.source.type !== 'XTREAM') {
-            state.screenData = { kind: 'live', parent: found.item, schedule: [], originSection: originSection };
-            focusIndex = 0; render(); return;
-        }
+        if (found.source.type !== 'XTREAM') { showSchedule([]); return; }
         requestId = beginCatalogueRequest('live', 'LIVE', { parent: found.item, originSection: originSection });
         try { secret = BuroStorage.secureGet(found.source.id); }
         catch (error) { failCatalogueRequest(requestId, error); return; }
         BuroXtream.loadLiveEpg(secret, found.item, function (schedule) {
             if (!catalogueRequestCurrent(requestId)) { return; }
-            state.screenData = { kind: 'live', parent: found.item, schedule: schedule, originSection: originSection };
-            focusIndex = 0; render();
-        }, function (error) { failCatalogueRequest(requestId, error); });
+            showSchedule(schedule);
+        }, function (error) {
+            detailRequestFailed(requestId, error, function () { showSchedule([]); });
+        });
     }
 
     function m3uGuideRequestCurrent(requestId, itemId) {
@@ -14247,6 +14178,12 @@ var BuroApp = (function () {
             }
         } else if (action === 'section') {
             homeLocalReturnData = null;
+            /* A new section is a new start: nothing kept from the previous one
+               may answer the Return key any more. */
+            personReturnData = null;
+            subscriptionReturnData = null;
+            similarTitleReturnStack = [];
+            state.backStack = [];
             clearSearchDebounce();
             if (element.getAttribute('data-section') !== 'DOWNLOADS') { clearDownloadSearchDebounce(); }
             if (element.getAttribute('data-section') !== 'HISTORY') {
@@ -14392,7 +14329,6 @@ var BuroApp = (function () {
         else if (action === 'person-credit') { openPersonCredit(element); }
         else if (action === 'similar-title') { openSimilarTitle(element.getAttribute('data-key')); }
         else if (action === 'share') { openTitleShare(id); }
-        else if (action === 'send-to-screen') { sendTitleToScreen(id); }
         else if (action === 'subscription-filter') { loadSubscriptions(element.getAttribute('data-kind')); }
         else if (action === 'subscription-region') {
             changeActiveTmdbRegion(element.getAttribute('data-region'));

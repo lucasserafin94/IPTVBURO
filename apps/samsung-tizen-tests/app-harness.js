@@ -90,7 +90,9 @@ function call(window, method, args) {
 
 function press(window, name) {
     var keyCode = window.BuroKeys.CODES[name];
-    var event = new window.KeyboardEvent('keydown', { keyCode: keyCode, bubbles: true });
+    var event;
+    if (!keyCode) { throw new Error('tecla desconhecida: ' + name); }
+    event = new window.KeyboardEvent('keydown', { keyCode: keyCode, bubbles: true });
     Object.defineProperty(event, 'keyCode', { get: function () { return keyCode; } });
     window.document.dispatchEvent(event);
 }
