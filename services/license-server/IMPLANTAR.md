@@ -7,6 +7,43 @@ Tempo estimado: dez minutos.
 
 ---
 
+## Atualizar um servidor que já está no ar
+
+Os sete passos são para a primeira instalação. Para publicar código novo, só isto, por esta ordem:
+
+1. **Testes** — `node --test` nesta pasta, tudo verde.
+2. **Segredos** — `npx wrangler secret list` tem de mostrar todos os da tabela abaixo. Crie só os que
+   faltarem: trocar um que já existe estraga o que foi cifrado ou assinado com ele.
+3. **Migrations** — `npx wrangler d1 migrations apply iptvburo-licencas --remote`. Se não houver nada
+   novo, o comando diz isso e não altera nada. Não corra `schema.sql` nem `migrations-baseline.sql`
+   numa base que já existe.
+4. **Publicar** — `npx wrangler deploy`.
+5. **Conferir** — `/health` responde, e o painel `/admin` abre com o token e o código MFA.
+
+O servidor vai sempre antes dos aplicativos: ele continua a atender as versões já instaladas, mas um
+aplicativo novo pode pedir algo que o servidor antigo não conhece.
+
+| Segredo | Sem ele |
+|---|---|
+| `SIGNING_KEY` | nenhuma licença é emitida |
+| `SIGNING_KEY_ECDSA` | as smart TVs não conseguem verificar a licença |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | não há compra com cartão, ou ela não ativa |
+| `GOOGLE_SERVICE_ACCOUNT_EMAIL`, `GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY`, `GOOGLE_TOKEN_ENCRYPTION_KEY` | as compras do Google Play não ativam |
+| `ADMIN_TOKEN` | o painel não abre |
+| `ADMIN_MFA_ENCRYPTION_KEY` | não é possível ativar o MFA, e **sem MFA o painel não abre** |
+| `PROVISIONING_ENCRYPTION_KEY` | o painel recusa enviar uma lista a um cliente |
+| `SYNC_ENCRYPTION_KEY` | a sincronização entre aparelhos não funciona |
+| `ADMIN_ALERT_WEBHOOK_URL` (opcional) | os alertas críticos só aparecem dentro do painel |
+
+> **Se o MFA ainda não estiver ativado**, o painel passa a pedir isso logo depois do token, e só abre
+> quando terminar. Confirme antes de publicar que `ADMIN_MFA_ENCRYPTION_KEY` existe. As sessões
+> abertas sem MFA deixam de valer.
+
+A cada lançamento dos aplicativos, atualize também `CURRENT_APP_VERSION` em `src/admin-page.js`: é
+com ela que o painel marca os aplicativos desatualizados.
+
+---
+
 ## Antes de começar
 
 Precisa de:
@@ -19,7 +56,7 @@ Precisa de:
 Todos os comandos correm a partir desta pasta:
 
 ```powershell
-cd "d:\CURSOR APPS\IPTVBURO\services\license-server"
+cd services\license-server
 ```
 
 ---
@@ -57,9 +94,14 @@ Depois crie as tabelas:
 
 ```powershell
 npx wrangler d1 execute iptvburo-licencas --file=schema.sql --remote
+npx wrangler d1 execute iptvburo-licencas --file=migrations-baseline.sql --remote
 ```
 
-Numa base existente, aplique as migrations antes de publicar código novo:
+O `schema.sql` já traz tudo o que as migrations criam. O segundo comando regista isso, para que o
+próximo `migrations apply` só aplique o que for novo; sem ele, recomeçaria da primeira e falharia.
+
+**Os dois são só para uma base acabada de criar.** Numa base existente, aplique as migrations antes
+de publicar código novo:
 
 ```powershell
 npx wrangler d1 migrations apply iptvburo-licencas --remote
@@ -75,7 +117,8 @@ Se uma migration falhar, pare. Não publique o Worker novo contra o schema antig
 node generate-keys.mjs
 ```
 
-Imprime duas chaves. Trate-as de forma diferente:
+Imprime dois pares: um Ed25519, que os aplicativos usam, e um ECDSA, para as smart TVs que não sabem
+verificar o primeiro. Trate as duas metades de forma diferente:
 
 **A privada** — é o produto. Quem a tiver emite licenças que todos os clientes aceitam. Guarde-a
 no seu gestor de senhas e entregue-a ao Worker:
@@ -93,6 +136,10 @@ apps/desktop/src/main/kotlin/com/lucasserafin94/iptvburo/desktop/license/License
 ```
 
 e cole na constante `SERVER_PUBLIC_KEY`.
+
+Do par ECDSA, a privada vai para o Worker com `npx wrangler secret put SIGNING_KEY_ECDSA` (o próprio
+script explica como a colar sem a cortar) e a pública para `SERVER_PUBLIC_KEY_ECDSA`, no aplicativo
+das TVs.
 
 > **Não a perca.** Trocar a chave depois invalida todas as licenças já emitidas, porque os
 > aplicativos instalados verificam contra a chave com que foram compilados. Gerar uma vez e
@@ -131,6 +178,21 @@ aleatório, que só você saiba:
 ```powershell
 npx wrangler secret put ADMIN_TOKEN
 ```
+
+E as três chaves que cifram o que fica guardado no D1: o segredo do MFA, as listas enviadas pelo
+painel e a sincronização. Cada comando cria 32 bytes aleatórios sem os mostrar:
+
+```powershell
+node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))" |
+  npx wrangler secret put ADMIN_MFA_ENCRYPTION_KEY
+node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))" |
+  npx wrangler secret put PROVISIONING_ENCRYPTION_KEY
+node -e "process.stdout.write(require('crypto').randomBytes(32).toString('base64'))" |
+  npx wrangler secret put SYNC_ENCRYPTION_KEY
+```
+
+Opcional: `ADMIN_ALERT_WEBHOOK_URL`, um endereço de webhook do Slack ou do Discord que recebe os
+alertas críticos.
 
 ---
 
@@ -180,6 +242,10 @@ Checkout Stripe.
 
 ## 6. Proteger a administração
 
+Depois do primeiro deploy (passo 7), abra `/admin`, entre com o token e conclua a ativação do MFA.
+Enquanto isso não for feito, o painel não mostra nem altera nada — e quem tiver o token pode
+ativar o MFA no seu lugar, por isso faça-o logo.
+
 O token administrativo é a última barreira dentro do Worker, não a primeira. Publique o Worker em
 um domínio controlado e crie uma aplicação **Cloudflare Access / Self-hosted** para `/admin*`, com:
 
@@ -204,7 +270,7 @@ Antes de publicar, a suíte local deve estar verde:
 node --check src/index.js
 node --check src/checkout.js
 node --check src/pages.js
-node --test test/*.test.mjs
+node --test
 npx wrangler deploy --dry-run
 ```
 
@@ -249,7 +315,7 @@ teste.
 
 ## Gates antes de produção
 
-1. Migrações D1 aplicadas e Worker publicado nessa ordem; migration 0004 confirmada.
+1. Migrações D1 aplicadas e Worker publicado nessa ordem; migration 0014 confirmada.
 2. Os cinco eventos Stripe selecionados no endpoint correto.
 3. Compra, webhook, validação do aplicativo, reembolso parcial, reembolso total e disputa testados.
 4. O painel administrativo protegido por Cloudflare Access/MFA; o token isolado não é suficiente

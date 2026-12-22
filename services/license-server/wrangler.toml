@@ -2,7 +2,8 @@
 #
 # Deploy:
 #   npx wrangler d1 create iptvburo-licencas      # once; paste the id below
-#   npx wrangler d1 execute iptvburo-licencas --file=schema.sql --remote
+#   npx wrangler d1 execute iptvburo-licencas --file=schema.sql --remote              # new base only
+#   npx wrangler d1 execute iptvburo-licencas --file=migrations-baseline.sql --remote # new base only
 #   npx wrangler secret put SIGNING_KEY           # from generate-keys.mjs
 #   npx wrangler secret put STRIPE_WEBHOOK_SECRET # from the Stripe dashboard
 #   npx wrangler secret put ADMIN_TOKEN           # any long random string, for the admin panel
