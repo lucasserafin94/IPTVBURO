@@ -58,8 +58,16 @@ class FavoriteSyncSessionTest {
             }.toString(),
         )
 
-    private fun session(server: MockWebServer) =
-        FavoriteSyncSession(SyncClient(OkHttpClient(), server.url("/").toString(), FakeProver), MemoryStore()) { 1_000L }
+    private fun session(
+        server: MockWebServer,
+        store: SyncStateStore = MemoryStore(),
+    ) = FavoriteSyncSession(SyncClient(OkHttpClient(), server.url("/").toString(), FakeProver), store) { 1_000L }
+
+    private fun exchangeBody(server: MockWebServer): JsonObject =
+        JsonParser.parseString(request(server).body.readUtf8()).asJsonObject
+
+    private fun added(vararg favourites: FavoriteSync.Local) =
+        FavoriteSync.localChanges(favourites.toList(), FavoriteSync.Ledger(), nowMillis = 500).records
 
     private fun favourites(count: Int) =
         (1..count).map { n -> FavoriteSync.Local("Ana", "movie:title-$n:2020", "Title $n", 2020, "movie") }
@@ -186,6 +194,104 @@ class FavoriteSyncSessionTest {
             server.enqueue(page(2, records = removed.records))
             val outcome = (session(server).exchange(emptyList(), listOf("Ana")) as SyncResult.Success).value
             assertTrue("a favourite already removed would be added", outcome.add.isEmpty())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `a profile created after pairing receives what the household already had`() {
+        val server = MockWebServer().apply { start() }
+        try {
+            val session = session(server)
+            val ana = favourites(1).single()
+            val leo = FavoriteSync.Local("Leo", "series:dark", "Dark", null, "series")
+            server.enqueue(page(7, records = added(ana, leo)))
+            val first = (session.exchange(emptyList(), listOf("Ana")) as SyncResult.Success).value
+            assertEquals(listOf(ana), first.add)
+
+            server.enqueue(page(7, records = added(ana, leo)))
+            val second = (session.exchange(listOf(ana), listOf("Ana", "leo")) as SyncResult.Success).value
+            assertEquals(listOf(leo.copy(profile = "leo")), second.add)
+            assertTrue(second.remove.isEmpty())
+
+            // Once: the third exchange goes on from where the household is.
+            server.enqueue(page(7))
+            session.exchange(listOf(ana, leo.copy(profile = "leo")), listOf("Ana", "leo"))
+            assertEquals(listOf(0, 0, 7), List(3) { exchangeBody(server).get("since").asInt })
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `a profile deleted and created again gets its favourites back`() {
+        val server = MockWebServer().apply { start() }
+        try {
+            val session = session(server)
+            val leo = FavoriteSync.Local("Leo", "series:dark", "Dark", null, "series")
+            server.enqueue(page(1))
+            session.exchange(listOf(leo), listOf("Ana", "Leo"))
+            request(server)
+
+            // Deleted and created again before anything was exchanged in between.
+            session.forgetProfile("Leo")
+            server.enqueue(page(1, records = added(leo).map { it.copy(updatedAtMillis = 1_000L) }))
+            val outcome = (session.exchange(emptyList(), listOf("Ana", "Leo")) as SyncResult.Success).value
+
+            assertEquals(listOf(leo), outcome.add)
+            assertEquals("the household lost them", 0, exchangeBody(server).getAsJsonArray("records").size())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `a ledger saved before profiles were recorded asks for everything once`() {
+        val server = MockWebServer().apply { start() }
+        try {
+            val store = MemoryStore()
+            val ana = favourites(1).single()
+            val held = FavoriteSync.localChanges(listOf(ana), FavoriteSync.Ledger(revision = 9), nowMillis = 500).ledger
+            val legacy = LedgerCodec.encode(held)
+            assertTrue("the ledger is not in the old shape", !legacy.contains("profiles"))
+            store.writeLedger(legacy)
+            val session = session(server, store)
+            val lost = FavoriteSync.Local("Ana", "series:dark", "Dark", null, "series")
+
+            server.enqueue(page(9, records = added(ana, lost)))
+            server.enqueue(page(9))
+            val outcome = (session.exchange(listOf(ana), listOf("Ana")) as SyncResult.Success).value
+            session.exchange(listOf(ana, lost), listOf("Ana"))
+
+            assertEquals(listOf(lost), outcome.add)
+            val (first, second) = List(2) { exchangeBody(server) }
+            assertEquals(listOf(0, 9), listOf(first, second).map { it.get("since").asInt })
+            assertEquals("what was already agreed was pushed again", 0, first.getAsJsonArray("records").size())
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `profiles not read yet leave the ledger as it is`() {
+        val ledger = FavoriteSync.Ledger(revision = 4, profiles = setOf("ana"))
+
+        assertEquals(ledger, FavoriteSync.meetProfiles(ledger, emptyList()))
+    }
+
+    @Test
+    fun `resetting forgets the household`() {
+        val server = MockWebServer().apply { start() }
+        try {
+            val session = session(server)
+            server.enqueue(page(3))
+            session.exchange(favourites(2), listOf("Ana"))
+
+            session.reset()
+
+            assertEquals(false, session.isMember)
+            assertEquals(FavoriteSync.Ledger(), session.loadLedger())
         } finally {
             server.shutdown()
         }

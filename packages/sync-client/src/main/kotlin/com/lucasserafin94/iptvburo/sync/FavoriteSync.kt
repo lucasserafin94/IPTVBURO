@@ -46,6 +46,11 @@ object FavoriteSync {
         /** The highest server revision this device has applied. */
         val revision: Long = 0L,
         val entries: Map<String, LedgerEntry> = emptyMap(),
+        /**
+         * The profiles this device had at the last exchange, normalised. Null when it was not
+         * recorded, which is how every ledger was saved before this existed.
+         */
+        val profiles: Set<String>? = null,
     )
 
     data class Outgoing(val records: List<SyncRecord>, val ledger: Ledger)
@@ -55,6 +60,39 @@ object FavoriteSync {
         val remove: List<Local>,
         val ledger: Ledger,
     )
+
+    /**
+     * The ledger to start an exchange from, given the profiles this device has now.
+     *
+     * Records of a profile this device lacks are passed over, and the revision moves past them. So
+     * a profile created or renamed since the last exchange asks for everything again. What was
+     * agreed under its name before is forgotten: kept, it would hide the household's records as
+     * already known, and count the favourites of a recreated profile as removed.
+     */
+    fun meetProfiles(
+        ledger: Ledger,
+        localProfiles: Collection<String>,
+    ): Ledger {
+        // A device always has a profile; none at all means they were not read yet.
+        if (localProfiles.isEmpty()) return ledger
+        val now = localProfiles.mapTo(HashSet(), SyncEntry::normaliseProfile)
+        val before = ledger.profiles ?: return ledger.copy(revision = 0L, profiles = now)
+        val arrived = now - before
+        if (arrived.isEmpty()) return ledger.copy(profiles = now)
+        return arrived.fold(ledger, ::withoutProfile).copy(revision = 0L, profiles = now)
+    }
+
+    /** The ledger as if [profile] had never been on this device. */
+    fun withoutProfile(
+        ledger: Ledger,
+        profile: String,
+    ): Ledger {
+        val name = SyncEntry.normaliseProfile(profile)
+        return ledger.copy(
+            entries = ledger.entries.filterValues { SyncEntry.normaliseProfile(it.favorite.profile) != name },
+            profiles = ledger.profiles?.minus(name),
+        )
+    }
 
     /**
      * What changed here since the last sync, as records to push.
@@ -129,8 +167,15 @@ object FavoriteSync {
             val favorite = Local(profile, entry.identityKey, entry.title, entry.year, entry.kind)
             if (favorite.recordKey != record.key) return@forEach
             val known = entries[record.key]
-            if (known != null && known.changedAtMillis >= record.updatedAtMillis) return@forEach
             val present = !record.deleted
+            if (known != null && known.changedAtMillis >= record.updatedAtMillis) {
+                // The server pulls back the stamp of a device whose clock runs ahead. Keeping our
+                // own would make every later change by the others look older than ours.
+                if (known.present == present) {
+                    entries[record.key] = known.copy(changedAtMillis = record.updatedAtMillis)
+                }
+                return@forEach
+            }
             if (present && known?.present != true) add += favorite
             if (!present && known?.present == true) remove += favorite
             // Not held here until this device's own favourites show it: applying it may not be
@@ -138,7 +183,7 @@ object FavoriteSync {
             val heldHere = present && known?.present == true && known.heldHere
             entries[record.key] = LedgerEntry(favorite, present, record.updatedAtMillis, heldHere)
         }
-        return Incoming(add, remove, Ledger(revision = maxOf(ledger.revision, revision), entries = entries))
+        return Incoming(add, remove, ledger.copy(revision = maxOf(ledger.revision, revision), entries = entries))
     }
 
     private fun stampAfter(known: LedgerEntry?, nowMillis: Long): Long =

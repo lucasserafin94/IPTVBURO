@@ -80,6 +80,26 @@ class FavoriteSyncSession(
         }
 
     /**
+     * Forgets the household on this device, without asking the server.
+     *
+     * For an app being put back to how it was installed: what the ledger remembers belongs to
+     * profiles that are gone, and kept, it would turn the emptied device into a household-wide
+     * removal. [leave] first where the network allows it.
+     */
+    fun reset(): Unit =
+        synchronized(lock) {
+            saveLedger(FavoriteSync.Ledger())
+            store.isMember = false
+        }
+
+    /**
+     * To be called when a profile is deleted here. Its favourites stay with the household, and a
+     * new profile of the same name starts from them instead of removing them.
+     */
+    fun forgetProfile(name: String): Unit =
+        synchronized(lock) { saveLedger(FavoriteSync.withoutProfile(loadLedger(), name)) }
+
+    /**
      * One exchange, join or leave at a time. Joining resets the ledger; an exchange running
      * alongside saved the old household's revision over it, and the device then skipped the new
      * household's records and never offered its own.
@@ -109,7 +129,7 @@ class FavoriteSyncSession(
         localProfiles: Collection<String>,
         stillListed: (FavoriteSync.Local) -> Boolean,
     ): SyncResult<Outcome> {
-        var ledger = loadLedger()
+        var ledger = FavoriteSync.meetProfiles(loadLedger(), localProfiles)
         val outgoing = FavoriteSync.localChanges(current, ledger, clock(), localProfiles, stillListed)
         val add = mutableListOf<FavoriteSync.Local>()
         val remove = mutableListOf<FavoriteSync.Local>()
@@ -188,7 +208,11 @@ class FavoriteSyncSession(
 internal object LedgerCodec {
     private val gson = Gson()
 
-    private data class StoredLedger(val revision: Long = 0L, val entries: List<StoredEntry>? = null)
+    private data class StoredLedger(
+        val revision: Long = 0L,
+        val entries: List<StoredEntry>? = null,
+        val profiles: List<String>? = null,
+    )
 
     private data class StoredEntry(
         val key: String?,
@@ -207,6 +231,7 @@ internal object LedgerCodec {
         gson.toJson(
             StoredLedger(
                 revision = ledger.revision,
+                profiles = ledger.profiles?.toList(),
                 entries =
                     ledger.entries.map { (key, entry) ->
                         StoredEntry(
@@ -230,6 +255,7 @@ internal object LedgerCodec {
             val stored = gson.fromJson(raw, StoredLedger::class.java)
             FavoriteSync.Ledger(
                 revision = stored.revision,
+                profiles = stored.profiles?.toSet(),
                 entries =
                     stored.entries.orEmpty().mapNotNull { entry ->
                         val key = entry.key ?: return@mapNotNull null

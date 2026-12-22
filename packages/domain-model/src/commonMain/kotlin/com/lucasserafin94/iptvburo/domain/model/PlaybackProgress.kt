@@ -1,5 +1,6 @@
 package com.lucasserafin94.iptvburo.domain.model
 
+import kotlin.concurrent.Volatile
 import kotlin.time.Clock
 
 enum class PlaybackContentType {
@@ -59,6 +60,13 @@ object PlaybackProgressPolicy {
     const val REMAINING_RULE_MINIMUM_DURATION_MS = 10 * 60_000L
     const val REMAINING_RULE_MINIMUM_PERCENT = 0.50
 
+    /**
+     * How long a finished title has to actually play before it counts as being watched again.
+     *
+     * Long enough that reopening one to see an ending, or scrubbing through it, leaves it finished.
+     */
+    const val REWATCH_PLAYED_MS = 120_000L
+
     fun sanitizePosition(positionMs: Long, durationMs: Long): Long =
         if (durationMs <= 0L) 0L else positionMs.coerceIn(0L, durationMs)
 
@@ -113,6 +121,18 @@ class SavePlaybackCheckpointUseCase(
     private val repository: PlaybackProgressRepository,
     private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
+    /** Where uninterrupted playback of a finished title was first seen in this session. */
+    private data class Rewatch(val identity: PlaybackProgressIdentity, val fromMs: Long, val sinceEpochMillis: Long)
+
+    @Volatile
+    private var rewatch: Rewatch? = null
+
+    /**
+     * A finished title stays finished until it has really been played again for a while.
+     *
+     * Without that way back, a film seen once — or skipped past its end by accident — could never
+     * be resumed again.
+     */
     operator fun invoke(
         identity: PlaybackProgressIdentity,
         positionMs: Long,
@@ -123,8 +143,11 @@ class SavePlaybackCheckpointUseCase(
         val now = clock()
         val safePosition = PlaybackProgressPolicy.sanitizePosition(positionMs, durationMs)
         val existing = repository.find(identity)
-        if (existing?.completedAtEpochMillis != null && safePosition < existing.positionMs) return existing
         val completed = PlaybackProgressPolicy.isCompleted(safePosition, durationMs)
+        if (existing?.completedAtEpochMillis != null) {
+            if (completed && safePosition < existing.positionMs) return existing
+            if (!completed && !hasPlayedAgain(identity, safePosition, now)) return existing
+        }
         if (!completed && safePosition < PlaybackProgressPolicy.MINIMUM_POSITION_MS) return existing
         val saved = PlaybackProgress(
             identity = identity,
@@ -138,6 +161,23 @@ class SavePlaybackCheckpointUseCase(
         )
         repository.save(saved)
         return saved
+    }
+
+    /** False for a seek: the position then moves by more than playing could have moved it. */
+    private fun hasPlayedAgain(identity: PlaybackProgressIdentity, positionMs: Long, now: Long): Boolean {
+        val run = rewatch?.takeIf { it.identity == identity }
+        val played = if (run == null) -1L else positionMs - run.fromMs
+        val possible = if (run == null) 0L else (now - run.sinceEpochMillis) * FASTEST_PLAYBACK + SEEK_TOLERANCE_MS
+        if (played !in 0L..possible) {
+            rewatch = Rewatch(identity, positionMs, now)
+            return false
+        }
+        return played >= PlaybackProgressPolicy.REWATCH_PLAYED_MS
+    }
+
+    private companion object {
+        const val FASTEST_PLAYBACK = 4L
+        const val SEEK_TOLERANCE_MS = 5_000L
     }
 }
 

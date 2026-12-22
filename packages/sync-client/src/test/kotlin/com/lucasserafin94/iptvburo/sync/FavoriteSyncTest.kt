@@ -70,6 +70,21 @@ class FavoriteSyncTest {
     }
 
     @Test
+    fun `a device whose clock runs ahead still takes the others' changes`() {
+        // Two hours ahead; the server stores the record as five minutes from now.
+        val box = FavoriteSync.localChanges(listOf(film), FavoriteSync.Ledger(), nowMillis = 7_200_000)
+        val echo = box.records.map { it.copy(updatedAtMillis = 300_000) }
+        val settled = FavoriteSync.applyRemote(echo, box.ledger, revision = 1, localProfiles = listOf("Ana"))
+        assertTrue(settled.add.isEmpty() && settled.remove.isEmpty())
+
+        val phone = FavoriteSync.applyRemote(echo, FavoriteSync.Ledger(), revision = 1, localProfiles = listOf("Ana"))
+        val shown = FavoriteSync.localChanges(listOf(film), phone.ledger, nowMillis = 500_000).ledger
+        val removal = FavoriteSync.localChanges(emptyList(), shown, nowMillis = 600_000).records
+
+        assertEquals(listOf(film), FavoriteSync.applyRemote(removal, settled.ledger, 2, listOf("Ana")).remove)
+    }
+
+    @Test
     fun `an older edit never undoes a newer one`() {
         val removedHere =
             FavoriteSync.localChanges(

@@ -21,7 +21,10 @@ class DesktopPlaybackProgressStore(
             val key = storageKey(progress.identity)
             val current = preferences.get(key, null)?.let(::decode)
             if (current != null && current.revision > progress.revision) return
-            if (current?.completedAtEpochMillis != null && progress.completedAtEpochMillis == null) return
+            // Same revision: a checkpoint worked out before the title finished, arriving after. One worked
+            // out from the finished row is somebody watching it again.
+            val unfinishes = current?.completedAtEpochMillis != null && progress.completedAtEpochMillis == null
+            if (unfinishes && progress.revision == current?.revision) return
             preferences.put(key, encode(progress))
             preferences.flush()
         }

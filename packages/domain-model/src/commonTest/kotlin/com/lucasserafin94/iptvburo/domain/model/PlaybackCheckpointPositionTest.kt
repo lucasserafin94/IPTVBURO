@@ -80,10 +80,53 @@ class PlaybackCheckpointPositionTest {
         assertEquals(
             twoHoursMs,
             afterRewind?.positionMs,
-            "The completed position stands. This rule is correct, and it is also why a wrong " +
-                "completion can never be corrected by watching again — the fault has to be " +
-                "prevented at the source.",
+            "The completed position stands until the film has really been played again.",
         )
+    }
+
+    @Test
+    fun `a finished film watched again can be resumed`() {
+        val repository = InMemoryProgressRepository()
+        var now = 1_000L
+        val checkpoint = SavePlaybackCheckpointUseCase(repository) { now }
+        MarkPlaybackCompletedUseCase(repository) { now }(identity, twoHoursMs)
+
+        var position = 0L
+        repeat(12) {
+            position += 10_000L
+            now += 10_000L
+            checkpoint(identity, position, twoHoursMs, seekable = true)
+        }
+        assertNotNull(repository.find(identity)?.completedAtEpochMillis, "not yet: under two minutes were played")
+
+        position += 10_000L
+        now += 10_000L
+        checkpoint(identity, position, twoHoursMs, seekable = true)
+
+        assertEquals(position, repository.find(identity)?.positionMs)
+        assertEquals(
+            ResumeDecision.ResumeFrom(position * 40, position * 40.0 / twoHoursMs),
+            run {
+                // And from there on it is an ordinary title: later positions are kept too.
+                checkpoint(identity, position * 40, twoHoursMs, seekable = true)
+                GetResumeDecisionUseCase(repository)(identity)
+            },
+        )
+    }
+
+    @Test
+    fun `scrubbing through a finished film leaves it finished`() {
+        val repository = InMemoryProgressRepository()
+        var now = 1_000L
+        val checkpoint = SavePlaybackCheckpointUseCase(repository) { now }
+        MarkPlaybackCompletedUseCase(repository) { now }(identity, twoHoursMs)
+
+        repeat(10) { step ->
+            now += 2_000L
+            checkpoint(identity, positionMs = step * 10L * 60L * 1_000L, durationMs = twoHoursMs, seekable = true)
+        }
+
+        assertNotNull(repository.find(identity)?.completedAtEpochMillis)
     }
 
     /**

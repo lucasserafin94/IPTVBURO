@@ -29,13 +29,15 @@ class DesktopPlaybackProgressStoreTest {
     }
 
     @Test
-    fun `older revision and incomplete checkpoint cannot overwrite completion`() {
+    fun `a checkpoint that raced the end cannot overwrite it, a rewatch can`() {
         val identity = PlaybackProgressIdentity("profile", "source", "episode", PlaybackContentType.EPISODE)
         store.save(progress(identity, revision = 3, completedAt = 500))
         store.save(progress(identity, revision = 2))
-        store.save(progress(identity, revision = 4))
+        store.save(progress(identity, revision = 3))
+        assertEquals(500L, store.find(identity)?.completedAtEpochMillis)
 
-        assertEquals(3, store.find(identity)?.revision)
+        store.save(progress(identity, revision = 4))
+        assertEquals(4, store.find(identity)?.revision)
         assertFalse(node.keys().any { it.contains("episode") || it.contains("profile") })
     }
 

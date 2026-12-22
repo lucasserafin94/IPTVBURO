@@ -19,7 +19,10 @@ class RoomPlaybackProgressRepository @Inject constructor(
     override fun save(progress: PlaybackProgress) {
         val current = find(progress.identity)
         if (current != null && current.revision > progress.revision) return
-        if (current?.completedAtEpochMillis != null && progress.completedAtEpochMillis == null) return
+        // Same revision: a checkpoint worked out before the title finished, arriving after. One worked
+        // out from the finished row is somebody watching it again.
+        val unfinishes = current?.completedAtEpochMillis != null && progress.completedAtEpochMillis == null
+        if (unfinishes && progress.revision == current?.revision) return
         dao.upsert(progress.toEntity())
     }
 
