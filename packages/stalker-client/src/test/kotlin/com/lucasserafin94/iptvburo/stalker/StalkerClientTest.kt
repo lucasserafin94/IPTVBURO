@@ -13,6 +13,7 @@ import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 
 class StalkerClientTest {
     private val server = MockWebServer()
@@ -398,6 +399,30 @@ class StalkerClientTest {
         server.enqueue(MockResponse().setResponseCode(404))
 
         assertEquals("abc", client.handshake(credentials()).token)
+    }
+
+    /** Every play on Android starts with a handshake, so this wait was paid on each channel change. */
+    @Test
+    fun `a portal that never answers the profile is asked once and not waited for`() {
+        server.enqueue(MockResponse().setBody("""{"js":{"token":"abc"}}"""))
+        server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+
+        val startedAt = System.nanoTime()
+        val session = client.handshake(credentials())
+        val elapsedSeconds = TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - startedAt)
+
+        assertEquals("abc", session.token)
+        assertTrue(elapsedSeconds < 8, "the handshake took $elapsedSeconds s")
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `a busy answer to the profile is not retried`() {
+        server.enqueue(MockResponse().setBody("""{"js":{"token":"abc"}}"""))
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        assertEquals("abc", client.handshake(credentials()).token)
+        assertEquals(2, server.requestCount)
     }
 
     @Test

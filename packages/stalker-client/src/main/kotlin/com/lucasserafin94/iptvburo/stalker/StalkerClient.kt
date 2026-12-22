@@ -55,6 +55,10 @@ class StalkerClient(
             .callTimeout(DEFAULT_CALL_TIMEOUT_MINUTES, TimeUnit.MINUTES)
             .build()
 
+    /** For the one request whose answer is not needed: see [announceProfile]. */
+    private val profileHttpClient =
+        this.httpClient.newBuilder().callTimeout(PROFILE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
+
     init {
         require(maximumResponseBytes > 0) { "maximumResponseBytes must be positive" }
         require(maximumTransientRetries in 0..MAXIMUM_TRANSIENT_RETRIES) {
@@ -120,7 +124,8 @@ class StalkerClient(
      * Sends `get_profile`, which many portals want before they honour a new token.
      *
      * The answer is not needed and a failure is not a verdict: a portal that does not serve the
-     * action still serves its catalogue.
+     * action still serves its catalogue. Asked once and briefly, because every sign-in and, on
+     * Android, every play waits for it.
      */
     private fun announceProfile(
         base: HttpUrl,
@@ -134,7 +139,9 @@ class StalkerClient(
                 .addQueryParameter("action", "get_profile")
                 .addQueryParameter("JsHttpRequest", "1-xml")
                 .build()
-        runCatching { requestJson(url, portalUrl, mac, token) }
+        runCatching {
+            requestJson(url, portalUrl, mac, token) { request -> profileHttpClient.newCall(request).execute() }
+        }
     }
 
     /**
@@ -306,6 +313,7 @@ class StalkerClient(
         portalUrl: String,
         mac: String,
         token: String?,
+        execute: (Request) -> okhttp3.Response = ::executeWithTransientRetry,
     ): JsonObject {
         val encodedMac = URLEncoder.encode(mac, StandardCharsets.UTF_8)
         val encodedZone = URLEncoder.encode(timeZone, StandardCharsets.UTF_8)
@@ -328,7 +336,7 @@ class StalkerClient(
 
         val body =
             try {
-                executeWithTransientRetry(request).use { response ->
+                execute(request).use { response ->
                     when {
                         response.code == 401 || response.code == 403 ->
                             throw StalkerClientException(
@@ -532,6 +540,9 @@ class StalkerClient(
          * one setting that bounds total wall-clock duration regardless of pacing.
          */
         const val DEFAULT_CALL_TIMEOUT_MINUTES = 5L
+
+        /** Enough for a portal that answers `get_profile` at all, short enough to wait out. */
+        const val PROFILE_TIMEOUT_SECONDS = 3L
 
         /** One retry by default, two at most: a portal down for longer is down, not busy. */
         const val DEFAULT_MAXIMUM_TRANSIENT_RETRIES = 1
