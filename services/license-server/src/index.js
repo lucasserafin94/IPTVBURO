@@ -64,7 +64,9 @@ import {
   listKeys,
   listSecurityAlerts,
   normaliseRedemptionKey,
+  notifyAlertWebhook,
   paidDevices,
+  retiredByTransfer,
   revokeDevice,
   restoreDevice,
   resolveSecurityAlert,
@@ -72,6 +74,7 @@ import {
   recordFailedRedemption,
   recordSecurityAlert,
   searchDevices,
+  securityAlertStatement,
   summary,
   supportEmailAccepted,
   transferLicence,
@@ -847,6 +850,7 @@ async function handleBuyPage(request, env) {
       language,
       currency,
       price: priceFor(currency),
+      replaced: retiredByTransfer(device),
     }),
   );
 }
@@ -884,6 +888,14 @@ async function handleCheckout(request, env) {
   // Price and currency are server decisions. A hidden form field is still a customer-controlled
   // value, so changing the HTML cannot select a different regional price.
   const currency = currencyForCountry(request.cf?.country);
+
+  // The licence of this code moved to another one, which is what the app shows now. Paying for the
+  // old code would activate a device nobody uses.
+  if (retiredByTransfer(device)) {
+    return html(
+      buyPage({ deviceId, device, language, currency, price: priceFor(currency), replaced: true }), 409,
+    );
+  }
 
   // The purchase page hides the button from a device that already has a licence, but a page left open
   // from before the payment still has it. Pressing it charged the customer a second time.
@@ -937,9 +949,10 @@ async function handleThanksPage(request, env) {
   const isActivePurchase =
     ['PAID', 'PARTIALLY_REFUNDED'].includes(payment.status) &&
     device?.status === 'ACTIVE' &&
-    device?.stripe_session_id === sessionId;
+    device?.stripe_session_id === sessionId &&
+    !retiredByTransfer(device);
   // Paid, but the licence is not running on this payment: the webhook found the device already
-  // active, or it was paid twice. "Not confirmed, try again" is false, and invites a third payment.
+  // active, it was paid twice, or this code gave its licence to another. "Not confirmed, try again" is false, and invites a third payment.
   const received = !isActivePurchase && ['PAID', 'PARTIALLY_REFUNDED'].includes(payment.status);
   const state = isActivePurchase ? 'paid'
     : received ? 'received'
@@ -2529,6 +2542,34 @@ async function processCheckoutPayment(event, env, now) {
     .bind(deviceId)
     .first();
 
+  // Money came in and the licence is not running on it, or not where anyone would look. Nobody finds
+  // out from a webhook that answered 200: without these the customer has to write in first. They go
+  // in the batch because Stripe never sends a processed event again.
+  const recorded = 'EXISTS (SELECT 1 FROM payments WHERE checkout_session_id = ? AND paid_event_id = ?)';
+  const applied = 'SELECT 1 FROM devices WHERE device_id = ? AND stripe_session_id = ?';
+  const alerts = [
+    {
+      kind: 'PAYMENT_NOT_APPLIED',
+      detail: `Pagamento recebido sem alterar a licença: ${sessionId}`,
+      condition: `${recorded} AND NOT EXISTS (${applied})`,
+    },
+    // A purchase page or a Checkout left open from before a transfer still pays for the old code.
+    {
+      kind: 'PAYMENT_ON_ARCHIVED_DEVICE',
+      detail: 'Pagamento recebido em um código arquivado, que não aparece na lista. Se o cliente usa '
+        + `outro código, transfira a licença para ele: ${sessionId}`,
+      condition: `${recorded} AND EXISTS (${applied} AND archived_at IS NOT NULL)`,
+    },
+    ...(licenceInForce(before, now)
+      && (before.stripe_session_id || before.google_purchase_token_hash)
+      ? [{
+          kind: 'DUPLICATE_PAYMENT',
+          detail: `Novo pagamento em um aparelho que já tinha uma compra em vigor: ${sessionId}`,
+          condition: `${recorded} AND EXISTS (${applied})`,
+        }]
+      : []),
+  ];
+
   const results = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO payments (
@@ -2596,26 +2637,19 @@ async function processCheckoutPayment(event, env, now) {
        FROM payments
        WHERE checkout_session_id = ? AND paid_event_id = ?`,
     ).bind(nowText, sessionId, event.id),
+    ...alerts.map(({ kind, detail, condition }) => securityAlertStatement(
+      deviceId, kind, 'CRITICAL', detail, env, condition, [sessionId, event.id, deviceId, sessionId],
+    )),
     finishStripeEventStatement(env, event.id, 'PROCESSED', 'payment_activated', now),
   ]);
 
   const paymentRecorded = statementChanges(results?.[1]) > 0;
   const entitlementChanged = statementChanges(results?.[2]) > 0;
-  // Money came in and the licence is not running on it. Nobody finds out from a webhook that
-  // answered 200: without this the customer has to write in before anyone looks.
-  if (paymentRecorded && !entitlementChanged) {
-    await recordSecurityAlert(
-      deviceId, 'PAYMENT_NOT_APPLIED', 'CRITICAL',
-      `Pagamento recebido sem alterar a licença: ${sessionId}`, env,
-    );
-  } else if (
-    paymentRecorded && licenceInForce(before, now)
-    && (before.stripe_session_id || before.google_purchase_token_hash)
-  ) {
-    await recordSecurityAlert(
-      deviceId, 'DUPLICATE_PAYMENT', 'CRITICAL',
-      `Novo pagamento em um aparelho que já tinha uma compra em vigor: ${sessionId}`, env,
-    );
+  // The alerts follow the payment, its confirmation, the device and the history.
+  for (const [index, { kind, detail }] of alerts.entries()) {
+    if (statementChanges(results?.[4 + index]) > 0) {
+      await notifyAlertWebhook(kind, detail, deviceId, env);
+    }
   }
   return json({
     received: true,

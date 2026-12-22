@@ -492,6 +492,73 @@ test('a payment that changed nothing raises an alert and is not called unconfirm
   }
 });
 
+test('the payment alerts are stored together with the processed event', async () => {
+  const { env, who } = await registered();
+  await pay(env, who.deviceId, 'newer');
+  // A write of its own could fail after the event was marked processed, and Stripe would not retry.
+  env.DB.beforeWrite = (sql) => {
+    if (/security_alerts/.test(sql)) throw new Error('D1_ERROR');
+  };
+  await pay(env, who.deviceId, 'again', Date.now() + 2000);
+  await pay(env, who.deviceId, 'older', Date.now() - 2 * DAY);
+  assert.deepEqual(
+    env.DB.rows('SELECT kind FROM security_alerts ORDER BY id').map((row) => row.kind),
+    ['DUPLICATE_PAYMENT', 'PAYMENT_NOT_APPLIED'],
+  );
+});
+
+test('an ordinary first payment raises no alert', async () => {
+  const { env, who } = await registered();
+  await pay(env, who.deviceId, 'bought');
+  assert.deepEqual(env.DB.rows('SELECT kind FROM security_alerts'), []);
+});
+
+test('a code retired by a transfer is not sold to, and a payment already under way is reported', async (t) => {
+  const { env, who: before } = await registered();
+  await grantDevice(before.deviceId, 30, 'start', env);
+  const after = await identity(MACHINE);
+  await register(env, after);
+  await transferLicence(before.deviceId, after.deviceId, '', env);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls += 1;
+    return new Response('{}', { status: 500 });
+  });
+
+  for (const [language, expected] of [
+    ['pt', /Este código foi substituído/],
+    ['en', /This code has been replaced/],
+    ['de', /Dieser Code wurde ersetzt/],
+    ['it', /Questo codice è stato sostituito/],
+    ['es', /Este código ha sido sustituido/],
+  ]) {
+    const page = await (await worker.fetch(
+      new Request(`https://local.test/comprar?device=${before.deviceId}&lang=${language}`), env,
+    )).text();
+    assert.match(page, expected);
+    assert.doesNotMatch(page, /action="\/checkout"/);
+    assert.ok(!page.includes(after.deviceId), 'the new code is not given to whoever has the old one');
+  }
+  const stale = await worker.fetch(form('/checkout', { device: before.deviceId, lang: 'en' }), env);
+  assert.equal(stale.status, 409);
+  assert.equal(calls, 0, 'Stripe must not be asked for a session');
+
+  // A Checkout opened before the transfer can still be paid.
+  await pay(env, before.deviceId, 'late', Date.now() + 2000);
+  const alert = env.DB.row('SELECT * FROM security_alerts');
+  assert.equal(alert?.kind, 'PAYMENT_ON_ARCHIVED_DEVICE');
+  assert.equal(alert.device_id, before.deviceId);
+  const thanks = await worker.fetch(new Request(
+    `https://local.test/obrigado?device=${before.deviceId}&session_id=cs_late&lang=en`,
+  ), env);
+  assert.match(await thanks.text(), /Payment received/);
+
+  // What the alert asks for: the paid term reaches the code in use.
+  assert.equal((await transferLicence(before.deviceId, after.deviceId, '', env)).ok, true);
+  assert.equal(daysLeft(device(env, after.deviceId)), 730);
+  assert.equal(device(env, after.deviceId).stripe_session_id, 'cs_late');
+});
+
 /* ---- the app's own questions ---- */
 
 test('a payment landing during a validation is not overwritten by the expiry', async () => {

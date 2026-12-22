@@ -999,6 +999,7 @@ export function adminPage() {
       REPEATED_INVALID_KEYS: 'Muitas chaves inválidas',
       PAYMENT_DEVICE_CONFLICT: 'Pagamento em outro aparelho',
       PAYMENT_NOT_APPLIED: 'Pagamento recebido que não alterou a licença',
+      PAYMENT_ON_ARCHIVED_DEVICE: 'Pagamento em um aparelho arquivado',
       DUPLICATE_PAYMENT: 'Aparelho pago duas vezes',
       ADMIN_SESSION_WITHOUT_MFA: 'Entrada no painel antes de ativar o MFA',
       REPEATED_ADMIN_LOGIN_FAILURES: 'Muitas tentativas de login administrativo recusadas',

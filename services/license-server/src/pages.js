@@ -67,6 +67,9 @@ const COPY = {
     thanksRetry: 'Verificar novamente',
     thanksBack: 'Voltar ao início',
     missingDevice: 'Abra esta página pelo aplicativo ou leia o código QR da tela de ativação.',
+    replacedDevice:
+      'Este código foi substituído: a licença dele passou para outro código. Digite o código que o '
+      + 'aplicativo mostra agora.',
     unavailable: 'Não foi possível abrir o pagamento',
     unavailableBody:
       'Nada foi cobrado. O sistema de pagamento não respondeu — tente de novo dentro de alguns '
@@ -183,6 +186,9 @@ const COPY = {
     thanksRetry: 'Check again',
     thanksBack: 'Back to home',
     missingDevice: 'Open this page from the app, or scan the QR code on the activation screen.',
+    replacedDevice:
+      'This code has been replaced: its licence moved to another code. Enter the code the app shows '
+      + 'now.',
     unavailable: 'Could not open payment',
     unavailableBody:
       'You have not been charged. The payment system did not respond — please try again in a few '
@@ -299,6 +305,9 @@ const COPY = {
     thanksRetry: 'Erneut prüfen',
     thanksBack: 'Zur Startseite',
     missingDevice: 'Öffnen Sie diese Seite aus der App oder scannen Sie den QR-Code.',
+    replacedDevice:
+      'Dieser Code wurde ersetzt: Seine Lizenz wurde auf einen anderen Code übertragen. Geben Sie den '
+      + 'Code ein, den die App jetzt anzeigt.',
     unavailable: 'Zahlung konnte nicht geöffnet werden',
     unavailableBody:
       'Es wurde nichts abgebucht. Das Zahlungssystem hat nicht geantwortet — bitte versuchen Sie es '
@@ -414,6 +423,9 @@ const COPY = {
     thanksRetry: 'Controlla di nuovo',
     thanksBack: 'Torna alla home',
     missingDevice: 'Apri questa pagina dall\'app o inquadra il codice QR.',
+    replacedDevice:
+      'Questo codice è stato sostituito: la sua licenza è passata a un altro codice. Inserisci il '
+      + 'codice che l’app mostra adesso.',
     unavailable: 'Impossibile aprire il pagamento',
     unavailableBody:
       'Non ti è stato addebitato nulla. Il sistema di pagamento non ha risposto — riprova tra '
@@ -530,6 +542,9 @@ const COPY = {
     thanksRetry: 'Comprobar de nuevo',
     thanksBack: 'Volver al inicio',
     missingDevice: 'Abre esta página desde la aplicación o escanea el código QR de la pantalla de activación.',
+    replacedDevice:
+      'Este código ha sido sustituido: su licencia pasó a otro código. Escribe el código que la '
+      + 'aplicación muestra ahora.',
     unavailable: 'No se pudo abrir el pago',
     unavailableBody:
       'No se te ha cobrado nada. El sistema de pago no respondió — inténtalo de nuevo en unos '
@@ -669,19 +684,19 @@ export function languageForRequest(request, url) {
  * right. Someone who scanned the QR code has done the first two steps already and wants the button;
  * someone who arrived another way reads across. On a phone the columns stack in that same order.
  */
-export function buyPage({ deviceId, device, language, price, currency }) {
+export function buyPage({ deviceId, device, language, price, currency, replaced = false }) {
   const t = copyFor(language);
 
   // No device: ask for one. This used to be a sentence and nothing else — a dead end for anybody
   // who reached /comprar from a bookmark or a forwarded link, with the code sitting on their screen
-  // and nowhere to type it.
-  if (!deviceId) {
+  // and nowhere to type it. A code whose licence moved to another is answered the same way.
+  if (!deviceId || replaced) {
     return shell(t.title, language, `
       <main class="page narrow">
         <section class="panel">
           <p class="kicker">${escape(t.buyKicker)}</p>
           <h1>${escape(t.title)}</h1>
-          <p class="lead">${escape(t.missingDevice)}</p>
+          <p class="lead">${escape(replaced ? t.replacedDevice : t.missingDevice)}</p>
           <form method="GET" action="/comprar" class="stack">
             <input type="hidden" name="lang" value="${escape(language)}">
             <label>

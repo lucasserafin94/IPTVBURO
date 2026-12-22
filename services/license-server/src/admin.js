@@ -356,6 +356,11 @@ export function licenceInForce(device, now) {
   return !device.expires_at || Date.parse(device.expires_at) > now.getTime();
 }
 
+/** Whether this code was retired because its licence moved to another one. */
+export function retiredByTransfer(device) {
+  return String(device?.archived_note ?? '').startsWith('transferred to ');
+}
+
 /**
  * Moves a licence from one device code to another, and retires the code it came from.
  *
@@ -737,27 +742,39 @@ export async function financialOverview(env) {
 }
 
 export async function recordSecurityAlert(deviceId, kind, severity, detail, env) {
-  const existing = await env.DB.prepare(
-    `SELECT id FROM security_alerts
-     WHERE COALESCE(device_id, '') = COALESCE(?, '') AND kind = ? AND resolved_at IS NULL
-       AND observed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-24 hours') LIMIT 1`,
-  ).bind(deviceId || null, kind).first();
-  if (existing) return false;
-  const cleanSeverity = ['INFO', 'WARNING', 'CRITICAL'].includes(severity) ? severity : 'INFO';
-  const cleanKind = supportText(kind, 60) || 'unknown';
-  const cleanDetail = supportText(detail, 500);
-  await env.DB.prepare(
-    `INSERT INTO security_alerts (device_id, kind, severity, detail, observed_at)
-     VALUES (?, ?, ?, ?, ?)`,
-  ).bind(deviceId || null, cleanKind, cleanSeverity, cleanDetail, new Date().toISOString()).run();
+  const recorded = await securityAlertStatement(deviceId, kind, severity, detail, env).run();
+  if (Number(recorded?.meta?.changes ?? 0) === 0) return false;
 
   // A CRITICAL alert sits unread until someone opens the panel and clicks "Alertas" — for a single
   // administrator, that can be days. This is the one severity worth pushing to somewhere already
   // being watched, so it does not depend on remembering to check.
-  if (cleanSeverity === 'CRITICAL') {
-    await notifyAlertWebhook(cleanKind, cleanDetail, deviceId, env);
-  }
+  if (severity === 'CRITICAL') await notifyAlertWebhook(kind, detail, deviceId, env);
   return true;
+}
+
+/**
+ * The write behind an alert, for a caller that needs it in the same batch as what it reports.
+ *
+ * Writes nothing while the same alert for the device is still open from the last 24 hours, or when
+ * [condition] does not hold. The caller sends the webhook itself, once the batch is stored.
+ */
+export function securityAlertStatement(
+  deviceId, kind, severity, detail, env, condition = '1 = 1', bindings = [],
+) {
+  const cleanSeverity = ['INFO', 'WARNING', 'CRITICAL'].includes(severity) ? severity : 'INFO';
+  const cleanKind = supportText(kind, 60) || 'unknown';
+  return env.DB.prepare(
+    `INSERT INTO security_alerts (device_id, kind, severity, detail, observed_at)
+     SELECT ?, ?, ?, ?, ?
+     WHERE NOT EXISTS (
+       SELECT 1 FROM security_alerts
+       WHERE COALESCE(device_id, '') = COALESCE(?, '') AND kind = ? AND resolved_at IS NULL
+         AND observed_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-24 hours')
+     ) AND ${condition}`,
+  ).bind(
+    deviceId || null, cleanKind, cleanSeverity, supportText(detail, 500), new Date().toISOString(),
+    deviceId || null, cleanKind, ...bindings,
+  );
 }
 
 /**
@@ -770,11 +787,11 @@ export async function recordSecurityAlert(deviceId, kind, severity, detail, env)
  * triggered the alert. The alert is already durable in `security_alerts` — this is a convenience
  * notification, not the record of truth.
  */
-async function notifyAlertWebhook(kind, detail, deviceId, env) {
+export async function notifyAlertWebhook(kind, detail, deviceId, env) {
   if (!env.ADMIN_ALERT_WEBHOOK_URL) return;
   const message = `🚨 IPTV BURO — alerta crítico: ${kind}`
     + (deviceId ? ` (dispositivo ${deviceId})` : '')
-    + (detail ? `\n${detail}` : '');
+    + (detail ? `\n${supportText(detail, 500)}` : '');
   try {
     await fetch(env.ADMIN_ALERT_WEBHOOK_URL, {
       method: 'POST',
