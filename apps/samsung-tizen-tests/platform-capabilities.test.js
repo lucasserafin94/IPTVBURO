@@ -207,6 +207,16 @@ check('a busca continua abrindo o teclado com microfone',
         appSource('app.js').replace(/\n/g, ' ')) ||
     appSource('app.js').indexOf('id="search-query" class="focusable" type="search"') >= 0);
 
+/* Without the script `webapis` may not exist on a TV, and without the privilege
+   the network calls throw: nothing plays, or the diagnostics show a dash. */
+var page = fs.readFileSync(path.join(APP_DIR, 'index.html'), 'utf8');
+check('o webapis.js da Samsung é carregado antes do app',
+    page.indexOf('src="$WEBAPIS/webapis/webapis.js"') > 0 &&
+    page.indexOf('src="$WEBAPIS/webapis/webapis.js"') < page.indexOf('src="js/'));
+check('webapis.network tem o privilégio que exige',
+    appSource('diagnostics.js').indexOf('webapis.network') === -1 ||
+    config.indexOf('http://developer.samsung.com/privilege/network.public') > 0);
+
 process.stdout.write('\n');
 if (failures.length) {
     process.stdout.write(failures.length + ' falharam, ' + passed + ' aprovados\n');

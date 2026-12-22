@@ -38,6 +38,9 @@
     <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
     <tizen:privilege name="http://tizen.org/privilege/application.launch"/>
 
+    <!-- Tipo de conexao e enderecos mostrados no diagnostico. -->
+    <tizen:privilege name="http://developer.samsung.com/privilege/network.public"/>
+
     <!--
       Download para armazenamento USB.
 

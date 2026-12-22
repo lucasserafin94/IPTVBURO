@@ -390,12 +390,16 @@ var BuroDownloads = (function () {
         var separator = String(fullPath).lastIndexOf('/');
         var directoryPath = separator > 0 ? String(fullPath).slice(0, separator) : '';
         var partialName = String(fullPath).slice(separator + 1);
+        var folder;
 
         if (!directoryPath) { setState(entry, 'COMPLETED'); return; }
 
         tizen.filesystem.resolve(directoryPath, function (directory) {
             try {
-                directory.moveTo(partialName, entry.fileName, true, function () {
+                /* Both names are full virtual paths: a bare name is not found, and
+                   the file would keep `.part` for ever without anyone knowing. */
+                folder = String(directory.fullPath || directoryPath).replace(/\/+$/, '') + '/';
+                directory.moveTo(folder + partialName, folder + entry.fileName, true, function () {
                     setState(entry, 'COMPLETED');
                 }, function () {
                     setState(entry, 'COMPLETED');

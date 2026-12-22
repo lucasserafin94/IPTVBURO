@@ -94,11 +94,15 @@ function makeWindow(options) {
                 }
                 /*
                   Diretório do arquivo concluído. No Tizen o `moveTo` pertence
-                  ao diretório e recebe nomes relativos a ele, não caminhos.
+                  ao diretório, mas recebe caminhos virtuais completos: um nome
+                  solto não é encontrado.
                 */
                 success({
                     fullPath: String(target),
-                    moveTo: function (source, destination, overwrite, ok) {
+                    moveTo: function (source, destination, overwrite, ok, failed) {
+                        if (source.indexOf(target + '/') !== 0 || destination.indexOf(target + '/') !== 0) {
+                            failed({ name: 'NotFoundError' }); return;
+                        }
                         state.renamedFrom = source;
                         state.renamedTo = destination;
                         ok();
@@ -324,7 +328,8 @@ function run() {
     window.BuroDownloads.restore();
     check('operação concluída com o app fechado finaliza o arquivo .part sem persistir a request',
         window.BuroDownloads.list()[0].state === 'COMPLETED' &&
-        platform.renamedFrom === 'movie-resume.mp4.part' && platform.renamedTo === 'movie-resume.mp4' &&
+        platform.renamedFrom === 'removable_sda1/IPTV BURO/movie-resume.mp4.part' &&
+        platform.renamedTo === 'removable_sda1/IPTV BURO/movie-resume.mp4' &&
         window.localStorage.getItem('iptvburo.downloads.v1').indexOf('provider.test') === -1);
 
     window = makeWindow({ downloadSnapshot: restoreSeed });
@@ -393,8 +398,8 @@ function run() {
 
     platform.callbacks[1].oncompleted(1, 'removable_sda1/IPTV BURO/movie-42.mkv.part');
     check('ao concluir, o .part é renomeado para o nome final',
-        platform.renamedFrom === 'movie-42.mkv.part' &&
-        platform.renamedTo === 'movie-42.mkv');
+        platform.renamedFrom === 'removable_sda1/IPTV BURO/movie-42.mkv.part' &&
+        platform.renamedTo === 'removable_sda1/IPTV BURO/movie-42.mkv');
     check('o estado final é concluído',
         window.BuroDownloads.list()[0].state === 'COMPLETED');
 
