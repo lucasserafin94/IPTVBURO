@@ -17,6 +17,7 @@ import {
   activatePage,
   buyPage,
   checkoutUnavailablePage,
+  LANGUAGES,
   copyFor,
   homePage,
   languageForRequest,
@@ -729,7 +730,7 @@ async function handleActivatePage(request, env) {
   // form would silently drop back to the browser's language — which is precisely the case the
   // explicit choice exists to override.
   const submitted = String(form.get('lang') ?? '').toLowerCase();
-  if (['pt', 'en', 'de', 'it'].includes(submitted)) url.searchParams.set('lang', submitted);
+  if (LANGUAGES.includes(submitted)) url.searchParams.set('lang', submitted);
   const language = languageForRequest(request, url);
   const t = copyFor(language);
 
@@ -785,7 +786,7 @@ async function handlePairPage(request, env) {
   if (!form) return json({ error: 'bad_or_oversized_form' }, 413);
 
   const submitted = String(form.get('lang') ?? '').toLowerCase();
-  if (['pt', 'en', 'de', 'it'].includes(submitted)) url.searchParams.set('lang', submitted);
+  if (LANGUAGES.includes(submitted)) url.searchParams.set('lang', submitted);
   const language = languageForRequest(request, url);
   const t = copyFor(language);
 
@@ -865,7 +866,7 @@ async function handleCheckout(request, env) {
   // survive the trip through Stripe as well: the customer comes back to /obrigado, and coming back
   // to a page in a language they did not choose is a poor last impression of a purchase.
   const submitted = String(form.get('lang') ?? '').toLowerCase();
-  if (['pt', 'en', 'de', 'it'].includes(submitted)) url.searchParams.set('lang', submitted);
+  if (LANGUAGES.includes(submitted)) url.searchParams.set('lang', submitted);
   const language = languageForRequest(request, url);
 
   const deviceId = validDeviceId(form.get('device'));
@@ -945,7 +946,8 @@ async function handleThanksPage(request, env) {
     : 'unverified';
   const retryUrl =
     `/obrigado?device=${encodeURIComponent(deviceId)}`
-    + `&session_id=${encodeURIComponent(sessionId)}`;
+    + `&session_id=${encodeURIComponent(sessionId)}`
+    + `&lang=${language}`;
 
   return html(
     thanksPage({

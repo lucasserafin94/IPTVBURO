@@ -34,7 +34,7 @@ test('the front page explains the product and the trial', () => {
 });
 
 test('the front page renders in every language', () => {
-  for (const language of ['pt', 'en', 'de', 'it']) {
+  for (const language of ['pt', 'en', 'de', 'it', 'es']) {
     const page = homePage({ language });
     assert.ok(page.includes(`lang="${language}"`), `${language} did not render`);
     assert.ok(!page.includes('undefined'), `${language} has a missing string`);

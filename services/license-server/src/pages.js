@@ -10,7 +10,7 @@
  */
 
 /**
- * Everything visible, in the four languages the app ships in.
+ * Everything visible, in the languages the app ships in.
  *
  * A customer who bought a Portuguese app and lands on an English payment page hesitates, and
  * hesitation at the payment step is the expensive kind.
@@ -100,8 +100,7 @@ const COPY = {
     homeEyebrow: 'SEU CONTEÚDO, BEM ORGANIZADO',
     homeActivate: 'Ativar um código',
     homeHow: 'Ver como funciona',
-    homePlatform:
-      'Disponível primeiro para Windows. Outras plataformas só serão anunciadas depois de validadas.',
+    homePlatform: 'Disponível para Windows, macOS, Android e Android TV.',
     proofTrial: '7 dias para testar',
     proofTerm: '2 anos por pagamento único',
     proofPrivate: 'As suas listas continuam sendo suas',
@@ -217,8 +216,7 @@ const COPY = {
     homeEyebrow: 'YOUR MEDIA, BEAUTIFULLY ORGANISED',
     homeActivate: 'Activate a code',
     homeHow: 'See how it works',
-    homePlatform:
-      'Available first on Windows. Other platforms will only be announced after validation.',
+    homePlatform: 'Available for Windows, macOS, Android and Android TV.',
     proofTrial: '7 days to try it',
     proofTerm: '2 years, one payment',
     proofPrivate: 'Your playlists remain yours',
@@ -334,8 +332,7 @@ const COPY = {
     homeEyebrow: 'IHRE MEDIEN, KLAR GEORDNET',
     homeActivate: 'Code aktivieren',
     homeHow: 'So funktioniert es',
-    homePlatform:
-      'Zuerst für Windows verfügbar. Weitere Plattformen werden erst nach der Validierung angekündigt.',
+    homePlatform: 'Verfügbar für Windows, macOS, Android und Android TV.',
     proofTrial: '7 Tage testen',
     proofTerm: '2 Jahre, eine Zahlung',
     proofPrivate: 'Ihre Playlists bleiben Ihre',
@@ -450,8 +447,7 @@ const COPY = {
     homeEyebrow: 'I TUOI CONTENUTI, BENE ORGANIZZATI',
     homeActivate: 'Attiva un codice',
     homeHow: 'Scopri come funziona',
-    homePlatform:
-      'Disponibile prima su Windows. Le altre piattaforme saranno annunciate solo dopo la convalida.',
+    homePlatform: 'Disponibile per Windows, macOS, Android e Android TV.',
     proofTrial: '7 giorni di prova',
     proofTerm: '2 anni, un solo pagamento',
     proofPrivate: 'Le tue playlist restano tue',
@@ -492,7 +488,126 @@ const COPY = {
     activeAlready: 'Questo dispositivo è già attivo. Non c’è nulla da pagare.',
     safetyTitle: 'Prima di pagare',
   },
+  es: {
+    title: 'Activar IPTV BURO',
+    lead: 'Activa este dispositivo por 2 años.',
+    device: 'Dispositivo',
+    status: 'Estado',
+    expires: 'Válido hasta',
+    buy: 'Pagar con tarjeta',
+    secure: 'Pago procesado por Stripe. No vemos ni guardamos los datos de tu tarjeta.',
+    whyNotLifetime:
+      'Por qué no es de por vida: la aplicación se sigue manteniendo y actualizando — cambian los '
+      + 'proveedores, cambian los formatos, cambia Windows. Los 2 años pagan ese trabajo.',
+    oneDevice: 'Cada pago activa un dispositivo. El identificador de arriba es el de este equipo.',
+    noContent:
+      'IPTV BURO no proporciona contenido, listas ni credenciales. Es un reproductor: funciona con '
+      + 'la lista que ya tienes.',
+    statusActive: 'Activo',
+    statusTrial: 'Periodo de prueba',
+    statusExpired: 'Caducado',
+    statusGrace: 'Periodo de tolerancia',
+    statusRevoked: 'Revocado',
+    statusRefunded: 'Reembolsado',
+    statusUnknown: 'Aún no registrado',
+    thanks: 'Pago confirmado',
+    thanksBody:
+      'Tu dispositivo está activo. Vuelve a la aplicación y lo reconocerá automáticamente — si está '
+      + 'abierta, ciérrala y vuelve a abrirla.',
+    thanksProcessing: 'Pago en proceso',
+    thanksProcessingBody:
+      'Stripe ha vuelto al sitio, pero la activación todavía no ha llegado al servidor. Espera unos '
+      + 'segundos y compruébalo de nuevo; no pagues una segunda vez.',
+    thanksUnverified: 'Pago no confirmado',
+    thanksUnverifiedBody:
+      'Esta dirección no contiene una sesión de pago válida para el dispositivo. Abrir esta página '
+      + 'no activa ni cobra nada.',
+    thanksReceived: 'Pago recibido',
+    thanksReceivedBody:
+      'Hemos recibido tu pago, pero la licencia de este dispositivo no ha cambiado — probablemente '
+      + 'ya estaba activa. No pagues de nuevo: escribe a soporte con el código del dispositivo y '
+      + 'resolveremos el pago.',
+    thanksRetry: 'Comprobar de nuevo',
+    thanksBack: 'Volver al inicio',
+    missingDevice: 'Abre esta página desde la aplicación o escanea el código QR de la pantalla de activación.',
+    unavailable: 'No se pudo abrir el pago',
+    unavailableBody:
+      'No se te ha cobrado nada. El sistema de pago no respondió — inténtalo de nuevo en unos '
+      + 'minutos. Si continúa, escríbenos indicando el identificador de arriba.',
+    tryAgain: 'Intentar de nuevo',
+
+    howTitle: 'Cómo funciona',
+    step1: 'Abre la aplicación',
+    step1Body: 'El código de tu dispositivo aparece en la pantalla de activación.',
+    step2: 'Escanea el código QR',
+    step2Body: 'Con el móvil, o pulsa el botón para abrir esta página.',
+    step3: 'Paga con tarjeta',
+    step3Body: 'A través de Stripe. No vemos ni guardamos los datos de tu tarjeta.',
+    step4: 'Vuelve a la aplicación',
+    step4Body: 'Se activa en segundos. No hay que escribir nada.',
+
+    haveKey: '¿Tienes un código de activación?',
+    haveKeyBody: 'Si recibiste un código, activa aquí sin volver a pagar.',
+    keyLabel: 'Código de activación',
+    activate: 'Activar',
+    activated: 'Dispositivo activado',
+    activatedBody: 'Vuelve a la aplicación y ábrela de nuevo. Ya está activa.',
+    keyUnknown: 'Ese código no existe.',
+    keyUsed: 'Ese código ya se ha usado.',
+    keyExpiredMsg: 'Ese código ha caducado.',
+    keyBadDevice: 'El código del dispositivo no es correcto.',
+    keyFailed: 'No se pudo activar. Inténtalo de nuevo.',
+
+    homeLead: 'Un reproductor para tus propias listas. TV, películas y series, en orden.',
+    trialNote: '7 días gratis. Después, 2 años con un pago único.',
+    homeEyebrow: 'TU CONTENIDO, BIEN ORGANIZADO',
+    homeActivate: 'Activar un código',
+    homeHow: 'Ver cómo funciona',
+    homePlatform: 'Disponible para Windows, macOS, Android y Android TV.',
+    proofTrial: '7 días de prueba',
+    proofTerm: '2 años con un pago único',
+    proofPrivate: 'Tus listas siguen siendo tuyas',
+    pairPageTitle: 'Enviar a la TV',
+    pairPageLead: 'Escribe el código que aparece en el televisor y pega la clave. La TV la recibe sola.',
+    pairPageCode: 'Código de la TV',
+    pairPageValue: 'Clave',
+    pairPageValueHint: 'Pega aquí tu clave de TMDb o de OMDb',
+    pairPageSend: 'Enviar a la TV',
+    pairPageSent: 'Enviada. Mira el televisor.',
+    pairPageUnknown: 'Código no encontrado o caducado. Pide uno nuevo en la TV.',
+    pairPageTaken: 'Este código ya recibió una clave.',
+    pairPageBadCode: 'El código tiene seis dígitos.',
+    pairPageBadValue: 'Pega una clave antes de enviar.',
+    pairPageFailed: 'No se pudo enviar. Inténtalo de nuevo.',
+    pairTitlePageTitle: 'Enviar un título a la TV',
+    pairTitlePageLead: 'Escribe el código que aparece en el televisor y pega un enlace de título creado por IPTV BURO.',
+    pairTitlePageValue: 'Enlace del título',
+    pairTitlePageValueHint: 'Pega aquí el enlace del título',
+    pairTitlePageSent: 'Título enviado. Mira el televisor.',
+    pairTitlePageTaken: 'Este código ya recibió un título.',
+    pairTitlePageBadValue: 'Pega un enlace de título antes de enviar.',
+    // The activation pages' frame, added with the redesign.
+    language: 'Idioma',
+    years: 'años',
+    buyKicker: 'UNA LICENCIA POR DISPOSITIVO',
+    keyKicker: 'CÓDIGO DE ACTIVACIÓN',
+    noSubscription: 'Pago único. Sin renovación automática.',
+    enterDevice: 'Escribe el código del dispositivo',
+    enterDeviceBody:
+      'Aparece en la pantalla de activación de la aplicación, con el formato XXXX-XXXX-XXXX. Al '
+      + 'escanear el código QR de esa pantalla, esta página se abre ya rellenada.',
+    continueToPrice: 'Ver el precio y pagar',
+    deviceHint: 'En la pantalla de activación de la aplicación.',
+    keyHint: 'Cada código activa un solo dispositivo.',
+    buyInstead: '¿No tienes un código? Compra con tarjeta',
+    keyInstead: '¿Recibiste un código de activación? Úsalo aquí',
+    activeAlready: 'Este dispositivo ya está activo. No hay nada que pagar.',
+    safetyTitle: 'Antes de pagar',
+  },
 };
+
+/** The languages the pages exist in. Every list of languages is this one, so none can fall behind. */
+export const LANGUAGES = Object.freeze(Object.keys(COPY));
 
 /** Falls back to Portuguese, which is the product's first language. */
 export function copyFor(language) {
@@ -502,10 +617,9 @@ export function copyFor(language) {
 /**
  * Picks a language from the browser's Accept-Language header.
  *
- * Only the four the app ships in. Anything else gets Portuguese rather than a half-translated page.
+ * Only the ones the app ships in. Anything else gets Portuguese rather than a half-translated page.
  */
 export function languageFrom(header) {
-  const supported = new Set(['pt', 'en', 'de', 'it']);
   const choices = String(header ?? '')
     .split(',')
     .map((part, index) => {
@@ -521,7 +635,7 @@ export function languageFrom(header) {
         quality: Number.isFinite(parsedQuality) ? parsedQuality : 0,
       };
     })
-    .filter(({ code, quality }) => supported.has(code) && quality > 0)
+    .filter(({ code, quality }) => LANGUAGES.includes(code) && quality > 0)
     .sort((left, right) => right.quality - left.quality || left.index - right.index);
 
   return choices[0]?.code ?? 'pt';
@@ -543,7 +657,7 @@ export function languageFrom(header) {
  */
 export function languageForRequest(request, url) {
   const requested = String(url?.searchParams?.get('lang') ?? '').toLowerCase().split('-')[0];
-  if (['pt', 'en', 'de', 'it'].includes(requested)) return requested;
+  if (LANGUAGES.includes(requested)) return requested;
 
   return languageFrom(request.headers.get('accept-language'));
 }
@@ -934,7 +1048,7 @@ function statusTone(status) {
 }
 
 function formatDate(iso, language) {
-  const locale = { pt: 'pt-BR', en: 'en', de: 'de', it: 'it' }[language] ?? 'pt-BR';
+  const locale = { pt: 'pt-BR', en: 'en', de: 'de', it: 'it', es: 'es' }[language] ?? 'pt-BR';
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return String(iso).slice(0, 10);
   return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(parsed);
@@ -964,7 +1078,7 @@ function lockIcon() {
 }
 
 /**
- * The four languages, as links back to this same page.
+ * The languages, as links back to this same page.
  *
  * Plain links rather than a select: these pages run no script, and a link works on every browser a
  * customer might be holding. Each keeps the page's own parameters — the device, the pairing code —
@@ -972,7 +1086,7 @@ function lockIcon() {
  */
 function languageSwitcher(current, here) {
   const t = copyFor(current);
-  const links = ['pt', 'en', 'de', 'it'].map((code) => {
+  const links = LANGUAGES.map((code) => {
     const query = new URLSearchParams();
     for (const [name, value] of Object.entries(here.params ?? {})) {
       if (value) query.set(name, String(value));

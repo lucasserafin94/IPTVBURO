@@ -64,7 +64,7 @@ test('a page opened without a device explains rather than showing an empty form'
 });
 
 test('every shipped language renders', () => {
-  for (const language of ['pt', 'en', 'de', 'it']) {
+  for (const language of ['pt', 'en', 'de', 'it', 'es']) {
     const page = render({ language });
     assert.ok(page.includes(`lang="${language}"`), `${language} did not render`);
     assert.ok(page.includes('FP86-XARB-9JZW'));

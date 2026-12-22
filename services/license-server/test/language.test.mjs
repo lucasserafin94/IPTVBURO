@@ -16,7 +16,9 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
-import { activatePage, buyPage, homePage, languageForRequest, languageFrom } from '../src/pages.js';
+import {
+  LANGUAGES, activatePage, buyPage, copyFor, homePage, languageForRequest, languageFrom, thanksPage,
+} from '../src/pages.js';
 
 const checkoutSource = readFileSync(new URL('../src/checkout.js', import.meta.url), 'utf8');
 const indexSource = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
@@ -45,7 +47,7 @@ test('an explicit language wins over the browser header', () => {
 });
 
 test('every shipped language can be requested explicitly', () => {
-  for (const language of ['pt', 'en', 'de', 'it']) {
+  for (const language of ['pt', 'en', 'de', 'it', 'es']) {
     const url = new URL(`https://example.com/comprar?lang=${language}`);
     assert.equal(languageForRequest(request('pt-BR'), url), language);
   }
@@ -129,7 +131,7 @@ test('stripe checkout is asked for the right locale', () => {
 
 test('the product name and description are translated', () => {
   // This is the line item on the payment screen and on the receipt afterwards.
-  for (const fragment of ['2 years', '2 Jahre', '2 anni', '2 anos']) {
+  for (const fragment of ['2 years', '2 Jahre', '2 anni', '2 anos', '2 años']) {
     assert.ok(checkoutSource.includes(fragment), `missing product copy: ${fragment}`);
   }
 });
@@ -144,7 +146,8 @@ test('the checkout handler passes the language on', () => {
 test('a submitted language is validated before use', () => {
   // It arrives from a form field, so it is customer-controlled and reaches a URL and Stripe's API.
   assert.ok(
-    indexSource.includes("['pt', 'en', 'de', 'it'].includes(submitted)"),
+    !/searchParams\.set\('lang', (?!submitted)/.test(indexSource)
+      && indexSource.split("LANGUAGES.includes(submitted)) url.searchParams.set('lang', submitted)").length === 4,
     'submitted language must be checked against the shipped set',
   );
 });
@@ -155,6 +158,7 @@ test('pages render fully in the requested language', () => {
     en: 'Pay by card',
     de: 'Mit Karte bezahlen',
     it: 'Paga con carta',
+    es: 'Pagar con tarjeta',
   };
 
   for (const [language, phrase] of Object.entries(expectations)) {
@@ -162,5 +166,40 @@ test('pages render fully in the requested language', () => {
     assert.ok(page.includes(`lang="${language}"`), `${language} did not render`);
     assert.ok(page.includes(phrase), `${language} is missing its own buy button text`);
     assert.ok(!page.includes('undefined'), `${language} has a missing string`);
+  }
+});
+
+test('no language is missing a text, and none repeats the Portuguese one', () => {
+  const reference = copyFor('pt');
+  assert.ok(LANGUAGES.includes('es'));
+  for (const language of LANGUAGES) {
+    const copy = copyFor(language);
+    assert.deepEqual(Object.keys(copy).sort(), Object.keys(reference).sort(), language);
+    for (const text of Object.values(copy)) assert.ok(text.trim(), `${language} has an empty text`);
+    if (language !== 'pt') assert.notEqual(copy, reference);
+  }
+});
+
+test('a phone set only to Spanish gets Spanish', () => {
+  assert.equal(languageFrom('es-ES,es;q=0.9'), 'es');
+  assert.equal(languageFrom('es-419'), 'es');
+  const page = thanksPage({
+    language: 'es', state: 'paid', deviceId: 'FP86-XARB-9JZW', expiresAt: '2028-01-05T00:00:00.000Z',
+  });
+  assert.match(page, /Pago confirmado/);
+  assert.match(page, /5 ene 2028/);
+});
+
+test('every page offers every language', () => {
+  const page = buy('es');
+  for (const language of LANGUAGES) assert.ok(page.includes(`hreflang="${language}"`), language);
+});
+
+test('the front page names the platforms the app is distributed on', () => {
+  for (const language of LANGUAGES) {
+    const page = homePage({ language });
+    for (const platform of ['Windows', 'macOS', 'Android TV']) {
+      assert.ok(page.includes(platform), `${language}: ${platform}`);
+    }
   }
 });

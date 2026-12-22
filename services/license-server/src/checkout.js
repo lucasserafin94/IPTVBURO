@@ -43,7 +43,7 @@ const DEFAULT_CURRENCY = 'eur';
  * thing the explicit language choice exists to override — the customer running the app in English on
  * a Portuguese Windows.
  */
-const STRIPE_LOCALE = { pt: 'pt-BR', en: 'en', de: 'de', it: 'it' };
+const STRIPE_LOCALE = { pt: 'pt-BR', en: 'en', de: 'de', it: 'it', es: 'es' };
 
 /**
  * What the customer sees on Stripe's page.
@@ -68,6 +68,10 @@ const PRODUCT_COPY = {
   it: {
     name: 'IPTV BURO — 2 anni',
     description: 'Attiva un dispositivo per 2 anni. Include tutti gli aggiornamenti del periodo.',
+  },
+  es: {
+    name: 'IPTV BURO — 2 años',
+    description: 'Activa un dispositivo por 2 años. Incluye todas las actualizaciones del periodo.',
   },
 };
 
@@ -177,7 +181,10 @@ export async function createCheckoutSession(deviceId, currency, env, origin, lan
       authorization: `Bearer ${env.STRIPE_SECRET_KEY}`,
       'content-type': 'application/x-www-form-urlencoded',
       // Stripe retries safely against this: a customer who double-clicks does not get two sessions.
-      'idempotency-key': `checkout-${deviceId}-${Math.floor(Date.now() / 60000)}`,
+      // It refuses the same key with a different request, so everything the request varies by is in
+      // it: someone who goes back, changes the language and presses again must still get to pay.
+      'idempotency-key':
+        `checkout-${deviceId}-${currency}-${language}-${returnTo}-${Math.floor(Date.now() / 60000)}`,
     },
     body: form,
   });

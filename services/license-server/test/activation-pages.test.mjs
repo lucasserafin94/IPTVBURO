@@ -21,7 +21,7 @@ test('the buy page without a device asks for one instead of stopping', () => {
 test('changing language keeps the device the customer came with', () => {
   const page = buyPage({ deviceId: 'FP86-XARB-9JZW', device: { status: 'TRIAL' }, language: 'pt', price });
 
-  for (const language of ['pt', 'en', 'de', 'it']) {
+  for (const language of ['pt', 'en', 'de', 'it', 'es']) {
     assert.ok(
       page.includes(`href="/comprar?device=FP86-XARB-9JZW&amp;lang=${language}"`),
       `the ${language} link drops the device`,
@@ -67,8 +67,8 @@ test('an active device is offered neither payment nor a key', () => {
   assert.ok(!page.includes('/ativar?device='), 'an owner does not need a key');
 });
 
-test('every new string exists in all four languages', () => {
-  for (const language of ['pt', 'en', 'de', 'it']) {
+test('every new string exists in every language', () => {
+  for (const language of ['pt', 'en', 'de', 'it', 'es']) {
     const pages = [
       buyPage({ deviceId: null, language, price }),
       buyPage({ deviceId: 'FP86-XARB-9JZW', device: { status: 'TRIAL' }, language, price }),
