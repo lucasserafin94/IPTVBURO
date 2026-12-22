@@ -77,8 +77,11 @@ internal class XtreamCategoryStreamParser(
                 JsonToken.BEGIN_OBJECT -> {
                     reader.beginObject()
                     while (reader.hasNext()) {
-                        reader.nextName()
-                        if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                        val key = reader.nextName()
+                        if (key == "user_info") {
+                            reader.requireAcceptedAccount()
+                            skipped += 1
+                        } else if (reader.peek() == JsonToken.BEGIN_OBJECT) {
                             consumeEntry()
                         } else {
                             reader.skipValue()

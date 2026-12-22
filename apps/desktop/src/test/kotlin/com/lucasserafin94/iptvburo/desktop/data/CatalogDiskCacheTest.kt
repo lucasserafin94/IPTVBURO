@@ -36,6 +36,15 @@ class CatalogDiskCacheTest {
         }
     }
 
+    @Test
+    fun `an empty catalogue never replaces the one on disk`() =
+        withCache { cache, _ ->
+            cache.write(XtreamContentType.MOVIE, account, catalogue(2), emptyList())
+            cache.write(XtreamContentType.MOVIE, account, catalogue(0), emptyList())
+
+            assertEquals(2, cache.read(XtreamContentType.MOVIE, account)?.catalog?.size)
+        }
+
     private fun catalogue(size: Int): CompactXtreamCatalog =
         CompactXtreamCatalog(XtreamContentType.MOVIE).apply {
             repeat(size) { index ->

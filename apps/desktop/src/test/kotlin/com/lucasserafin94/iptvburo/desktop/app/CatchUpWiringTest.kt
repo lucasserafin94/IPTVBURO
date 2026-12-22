@@ -1,8 +1,11 @@
 package com.lucasserafin94.iptvburo.desktop.app
 
+import com.lucasserafin94.iptvburo.desktop.model.catchUpStart
 import java.nio.file.Path
+import java.time.ZoneId
 import kotlin.io.path.readText
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -59,14 +62,12 @@ class CatchUpWiringTest {
     }
 
     @Test
-    fun `the start is formatted in local time, not UTC`() {
-        // Xtream's timeshift path takes wall-clock time, and the guide is already in the provider's
-        // local time — the clock the viewer is reading. Converting would ask for a programme hours
-        // from the one they pressed.
+    fun `the recorder is asked on the provider's clock, the entry is named on this one`() {
+        // The key already exists in saved histories, so its clock may not move with the request's.
         val helper = workspace.substringAfter("private fun catchUpTargetFor(").substringBefore("\n}")
-        assertTrue(helper.contains("ZoneId.systemDefault()"), "local zone")
-        assertFalse(helper.contains("ZoneOffset.UTC"), "not UTC")
-        assertTrue(workspace.contains("""ofPattern("yyyy-MM-dd:HH-mm")"""), "the shape Xtream accepts")
+        assertTrue(helper.contains("startLocal = catchUpStart(start, java.time.ZoneId.systemDefault())"), "the key")
+        assertTrue(helper.contains("startEpochSeconds = start"), "the request")
+        assertEquals("2025-10-09:09-53", catchUpStart(1_760_000_000L, ZoneId.of("Europe/London")))
     }
 
     @Test

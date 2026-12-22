@@ -71,4 +71,6 @@
     <string name="subscription_days_left">Liste: %1$d Tage · %2$s</string>
     <string name="subscription_last_day">Liste: letzter Tag · %1$s</string>
     <string name="subscription_expired">Liste abgelaufen · %1$s</string>
+    <string name="subscription_ended_notice">Das Abo dieser Liste ist abgelaufen. Der Katalog öffnet sich, aber Videos lassen sich möglicherweise erst abspielen, wenn du es beim Anbieter der Liste verlängerst.</string>
+    <string name="subscription_blocked_notice">Der Anbieter hat dieses Abo gesperrt. Der Katalog öffnet sich, aber Videos lassen sich möglicherweise nicht abspielen. Wende dich an den Anbieter der Liste.</string>
 </resources>

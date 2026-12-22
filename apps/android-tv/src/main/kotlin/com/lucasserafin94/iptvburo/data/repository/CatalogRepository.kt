@@ -7,6 +7,7 @@ import com.lucasserafin94.iptvburo.domain.model.Episode
 import com.lucasserafin94.iptvburo.domain.model.MovieDetails
 import com.lucasserafin94.iptvburo.domain.model.SeriesDetails
 import com.lucasserafin94.iptvburo.domain.model.Source
+import com.lucasserafin94.iptvburo.xtream.XtreamAccountStanding
 import java.io.InputStream
 import kotlinx.coroutines.flow.Flow
 
@@ -258,6 +259,8 @@ data class XtreamImportResult(
     val seriesCount: Int,
     val categoryCount: Int,
     val skippedItemCount: Int,
+    /** An expired or blocked line still hands over its catalogue; nothing then plays from it. */
+    val accountStanding: XtreamAccountStanding = XtreamAccountStanding.USABLE,
 ) {
     val totalItemCount: Int
         get() = liveCount + movieCount + seriesCount

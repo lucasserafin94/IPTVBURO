@@ -25,6 +25,7 @@ import com.lucasserafin94.iptvburo.domain.model.SourceType
 import com.lucasserafin94.iptvburo.domain.model.StreamingDiscoveryCapability
 import com.lucasserafin94.iptvburo.domain.model.SubtitlePresentation
 import com.lucasserafin94.iptvburo.ui.cast.CastUiState
+import com.lucasserafin94.iptvburo.xtream.XtreamAccountStanding
 import java.time.LocalTime
 
 data class ProfileUi(
@@ -817,6 +818,8 @@ data class AppUiState(
     val lastImportedChannelCount: Int? = null,
     val hasImportError: Boolean = false,
     val lastImportMethod: SourceImportMethod? = null,
+    /** Set by a successful import: whether anything can play from what was just imported. */
+    val lastImportStanding: XtreamAccountStanding = XtreamAccountStanding.USABLE,
     val stalkerFailure: StalkerFailureUi? = null,
     val xtreamImportStage: XtreamImportStageUi? = null,
     /**

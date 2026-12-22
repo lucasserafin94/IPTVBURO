@@ -40,8 +40,10 @@ import com.lucasserafin94.iptvburo.xtream.XtreamEpisode
 import com.lucasserafin94.iptvburo.xtream.XtreamShortEpg
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
+import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -80,6 +82,9 @@ class RoomCatalogRepository @Inject constructor(
 
     @Volatile
     private var xmltvGuideCacheSourceId: String? = null
+
+    /** The clock each Xtream provider runs on, asked once per source per process. */
+    private val serverTimeZones = ConcurrentHashMap<String, ZoneId>()
 
     override fun observeSources(): Flow<List<Source>> =
         sourceDao.observeAll().map { entities -> entities.map(SourceEntity::toDomain) }
@@ -265,18 +270,22 @@ class RoomCatalogRepository @Inject constructor(
         // playlist file has no server to ask.
         if (sourceDao.getById(channel.sourceId)?.type != SourceType.XTREAM.name) return@withContext null
         val credentials = sourceConnectionStore.readXtream(channel.sourceId) ?: return@withContext null
-        val startLocal = CatchUpPolicy.startLocal(startEpochSeconds)
         val url =
             xtreamClient.buildTimeshiftUrl(
                 credentials = credentials,
                 providerId = providerItemId,
-                startLocal = startLocal,
+                startLocal =
+                    CatchUpPolicy.startLocal(
+                        startEpochSeconds,
+                        serverTimeZone(channel.sourceId, credentials) ?: ZoneId.systemDefault(),
+                    ),
                 durationMinutes = CatchUpPolicy.durationMinutes(startEpochSeconds, endEpochSeconds),
             )
         channel.copy(
             // Its own identity: two showings of one programme are two different recordings, and
-            // neither is the live channel the favourites and the guide are filed under.
-            id = "catchup:${channel.id}:$startLocal",
+            // neither is the live channel the favourites and the guide are filed under. Named on
+            // this device's clock, as the ones already saved were.
+            id = "catchup:${channel.id}:${CatchUpPolicy.startLocal(startEpochSeconds, ZoneId.systemDefault())}",
             streamUri = url.toString(),
             // Not LIVE: a recording has a beginning and an end and can be scrubbed. UNKNOWN keeps
             // it out of Continue watching, where a replay of last night's news does not belong.
@@ -286,6 +295,13 @@ class RoomCatalogRepository @Inject constructor(
             catchUpDays = null,
         )
     }
+
+    /** Null when the provider does not say, or could not be asked just now. */
+    private fun serverTimeZone(sourceId: String, credentials: XtreamCredentials): ZoneId? =
+        serverTimeZones[sourceId]
+            ?: runCatching { xtreamClient.authenticate(credentials).serverTimeZone }
+                .getOrNull()
+                ?.also { serverTimeZones[sourceId] = it }
 
     override suspend fun findStoredContent(
         sourceId: String,
@@ -628,6 +644,7 @@ class RoomCatalogRepository @Inject constructor(
                 seriesCount = counts[XtreamContentType.SERIES] ?: 0,
                 categoryCount = categoriesByProviderKey.size,
                 skippedItemCount = skippedItemCount,
+                accountStanding = account.standing(importedAt / 1_000L),
             )
         logger.info(
             TAG,

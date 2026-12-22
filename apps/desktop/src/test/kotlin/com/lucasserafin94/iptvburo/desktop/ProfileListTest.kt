@@ -19,6 +19,7 @@ import com.lucasserafin94.iptvburo.desktop.user.DesktopUserStore
 import com.lucasserafin94.iptvburo.domain.model.DiscoveryVerdict
 import com.lucasserafin94.iptvburo.domain.model.TitleShareLink
 import com.lucasserafin94.iptvburo.xtream.XtreamAccount
+import com.lucasserafin94.iptvburo.xtream.XtreamAccountStanding
 import com.lucasserafin94.iptvburo.xtream.XtreamClient
 import com.lucasserafin94.iptvburo.xtream.XtreamContentType
 import com.sun.jna.Platform
@@ -175,6 +176,23 @@ class ProfileListTest {
                 assertTrue(state.dailyHomeStatus !is DailyHomeStatus.Loaded)
                 delay(5)
             }
+        }
+
+    @Test
+    fun `a list whose subscription ran out opens and says so`() =
+        scenario { home ->
+            home.serverA.dispatcher = provider("A", ADULT_A, status = "Expired")
+            val state = home.launch()
+
+            state.connectXtream(home.inputA())
+            assertEquals(listOf("A"), state.channelLists())
+            assertEquals(XtreamAccountStanding.EXPIRED, state.accountWarning)
+
+            state.dismissStatus()
+            assertNull(state.accountWarning)
+
+            state.connectXtream(home.inputB())
+            assertNull(state.accountWarning)
         }
 
     @Test
@@ -441,12 +459,13 @@ class ProfileListTest {
     private fun provider(
         name: String,
         adultCategory: String,
+        status: String = "Active",
     ): Dispatcher =
         object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse =
                 json(
                     when (request.requestUrl?.queryParameter("action")) {
-                        null -> """{"user_info":{"auth":"1","status":"Active","allowed_output_formats":["ts"]}}"""
+                        null -> """{"user_info":{"auth":"1","status":"$status","allowed_output_formats":["ts"]}}"""
                         "get_live_categories", "get_vod_categories", "get_series_categories" ->
                             """[{"category_id":"open","category_name":"Geral"},""" +
                                 """{"category_id":"$adultCategory","category_name":"Adult 18+"}]"""

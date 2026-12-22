@@ -172,6 +172,7 @@ import com.lucasserafin94.iptvburo.metadata.TmdbShelfLoadResult
 import com.lucasserafin94.iptvburo.metadata.TmdbStreamingCatalogue
 import com.lucasserafin94.iptvburo.metadata.TmdbTitleDetails
 import com.lucasserafin94.iptvburo.playlist.MusicPlaylistMapper
+import com.lucasserafin94.iptvburo.xtream.XtreamAccountStanding
 import com.lucasserafin94.iptvburo.xtream.XtreamCatalogItem
 import com.lucasserafin94.iptvburo.xtream.XtreamCategory
 import com.lucasserafin94.iptvburo.xtream.XtreamClientException
@@ -942,6 +943,15 @@ class DesktopAppState(
         private set
 
     var xtreamStatus by mutableStateOf<XtreamStatus>(XtreamStatus.Disconnected)
+        private set
+
+    /**
+     * Why nothing may play from the list just opened, or null when the subscription is fine.
+     *
+     * Panels go on answering for a line that ran out or was blocked: the whole catalogue arrives
+     * and every video then fails, which read as the app being broken.
+     */
+    var accountWarning by mutableStateOf<XtreamAccountStanding?>(null)
         private set
 
     var xtreamContentType by mutableStateOf(XtreamContentType.LIVE)
@@ -6658,6 +6668,7 @@ class DesktopAppState(
             return
         }
         xtreamStatus = XtreamStatus.Connecting
+        accountWarning = null
         // Before anything else, and for every route here: a portal restored at startup went to the
         // Xtream client, which was the only protocol the app remembered.
         val stalkerPortal = input.stalkerPortal
@@ -6772,6 +6783,10 @@ class DesktopAppState(
                     )
                 selectedXtreamItemId = xtreamPage.items.firstOrNull()?.providerId
                 xtreamStatus = XtreamStatus.Connected
+                accountWarning =
+                    summary.account
+                        .standing(kotlin.time.Clock.System.now().epochSeconds)
+                        .takeIf { it != XtreamAccountStanding.USABLE }
             }.onFailure { error ->
                 input.clear()
                 // The same reset the other loaders needed, and the most damaging place to omit it:
@@ -8411,6 +8426,7 @@ class DesktopAppState(
 
     fun dismissStatus() {
         importStatus = ImportStatus.Idle
+        accountWarning = null
         if (xtreamStatus is XtreamStatus.Error) {
             xtreamStatus =
                 if (xtreamSummary == null) {
@@ -8471,6 +8487,7 @@ class DesktopAppState(
         xtreamPageRequestGeneration += 1
         dailyHomeRequestGeneration += 1
         xtreamSummary = null
+        accountWarning = null
         xtreamContentType = XtreamContentType.LIVE
         xtreamCategories = emptyList()
         selectedXtreamCategoryId = null

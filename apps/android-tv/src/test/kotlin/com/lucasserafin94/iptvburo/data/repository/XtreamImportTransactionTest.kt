@@ -15,10 +15,12 @@ import com.lucasserafin94.iptvburo.playlist.M3uParser
 import com.lucasserafin94.iptvburo.stalker.StalkerClient
 import com.lucasserafin94.iptvburo.stalker.StalkerClientException
 import com.lucasserafin94.iptvburo.stalker.StalkerFailureReason
+import com.lucasserafin94.iptvburo.xtream.XtreamAccountStanding
 import com.lucasserafin94.iptvburo.xtream.XtreamClient
 import com.lucasserafin94.iptvburo.xtream.XtreamCredentials
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
+import java.time.ZoneId
 import java.util.concurrent.Callable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -38,6 +40,10 @@ class XtreamImportTransactionTest {
     private val written = mutableListOf<ChannelEntity>()
     private val sources = mutableListOf<SourceEntity>()
     private val stored = mutableSetOf<String>()
+    private var loginStatus = "Active"
+    private var serverInfo = "{}"
+    private var storedChannel: ChannelEntity? = null
+    private var storedSource: SourceEntity? = null
 
     @Test
     fun `the catalogue is downloaded before the transaction opens`() = runTest {
@@ -61,6 +67,43 @@ class XtreamImportTransactionTest {
         assertEquals("nothing may be written for a catalogue that never arrived", 0, database.transactions)
         assertEquals(emptyList<ChannelEntity>(), written)
         assertEquals(emptySet<String>(), stored)
+    }
+
+    @Test
+    fun `an expired line is imported and says nothing will play`() = runTest {
+        loginStatus = "Expired"
+
+        val result = repository(failing = null).importXtream(request)
+
+        assertEquals(3, result.totalItemCount)
+        assertEquals(XtreamAccountStanding.EXPIRED, result.accountStanding)
+    }
+
+    @Test
+    fun `a recording is asked for on the provider's clock and named on the device's`() = runTest {
+        val repository = repository(failing = null)
+        repository.importXtream(request)
+        storedChannel = written.first().copy(catchUpDays = 7)
+        storedSource = sources.last()
+        val start = System.currentTimeMillis() / 1_000L - 86_400L
+
+        serverInfo = """{"timezone":"Asia/Tokyo"}"""
+        val replay = checkNotNull(repository.resolveCatchUp("any", start, start + 3_600L))
+
+        assertTrue(CatchUpPolicy.startLocal(start, ZoneId.of("Asia/Tokyo")) in replay.streamUri)
+        assertTrue(replay.id.endsWith(CatchUpPolicy.startLocal(start, ZoneId.systemDefault())))
+    }
+
+    @Test
+    fun `a provider that cannot be asked still gets the device's clock`() = runTest {
+        repository(failing = null).importXtream(request)
+        storedChannel = written.first().copy(catchUpDays = 7)
+        storedSource = sources.last()
+        val start = System.currentTimeMillis() / 1_000L - 86_400L
+
+        val replay = checkNotNull(repository(failing = "login").resolveCatchUp("any", start, start + 3_600L))
+
+        assertTrue(CatchUpPolicy.startLocal(start, ZoneId.systemDefault()) in replay.streamUri)
     }
 
     @Test
@@ -143,35 +186,40 @@ class XtreamImportTransactionTest {
             database = database,
             sourceDao = fake<SourceDao> { name, argument ->
                 if (name == "upsertBlocking") sources += argument as SourceEntity
+                storedSource.takeIf { name == "getById" }
             },
-            categoryDao = fake<CategoryDao> { _, _ -> },
+            categoryDao = fake<CategoryDao> { _, _ -> null },
             channelDao = fake<ChannelDao> { name, argument ->
                 @Suppress("UNCHECKED_CAST")
                 if (name == "insertAllBlocking") written += argument as List<ChannelEntity>
+                storedChannel.takeIf { name == "getById" }
             },
             parser = M3uParser(),
             playlistEntityMapper = PlaylistEntityMapper(PlainCipher),
             xtreamClient = XtreamClient(httpClient = client, maximumTransientRetries = 0),
             stalkerClient = StalkerClient(httpClient = portal(portalAnswers), maximumTransientRetries = 0),
             sourceConnectionStore =
-                object : SourceConnectionStore by fake<SourceConnectionStore>({ _, _ -> }) {
+                object : SourceConnectionStore by fake<SourceConnectionStore>({ _, _ -> null }) {
                     override fun saveXtream(sourceId: String, credentials: XtreamCredentials) {
                         stored += sourceId
                     }
+
+                    override fun readXtream(sourceId: String) =
+                        XtreamCredentials("http://provider.example", "user", "secret")
 
                     override fun remove(sourceId: String) {
                         stored -= sourceId
                     }
                 },
             channelFieldCipher = PlainCipher,
-            logger = fake<AppLogger> { _, _ -> },
+            logger = fake<AppLogger> { _, _ -> null },
             ioDispatcher = Dispatchers.Unconfined,
         )
     }
 
     private fun answerTo(action: String): String =
         when (action) {
-            "login" -> """{"user_info":{"auth":1,"status":"Active","allowed_output_formats":["ts"]},"server_info":{}}"""
+            "login" -> """{"user_info":{"auth":1,"status":"$loginStatus","allowed_output_formats":["ts"]},"server_info":$serverInfo}"""
             "get_live_streams" -> """[{"stream_id":1,"name":"News","category_id":"1"}]"""
             "get_vod_streams" -> """[{"stream_id":2,"name":"Film","category_id":"1","container_extension":"mp4"}]"""
             "get_series" -> """[{"series_id":3,"name":"Series","category_id":"1"}]"""
@@ -222,14 +270,13 @@ class XtreamImportTransactionTest {
         override fun libraryEntryDao() = error("Not used")
     }
 
-    /** Answers the handful of calls an import makes; every one of them returns nothing. */
-    private inline fun <reified T : Any> fake(crossinline onCall: (String, Any?) -> Unit): T =
+    /** Answers the handful of calls an import makes; nearly all of them return nothing. */
+    private inline fun <reified T : Any> fake(crossinline onCall: (String, Any?) -> Any?): T =
         Proxy.newProxyInstance(
             T::class.java.classLoader,
             arrayOf(T::class.java),
             InvocationHandler { _, method, arguments ->
                 onCall(method.name, arguments?.firstOrNull())
-                null
             },
         ) as T
 }

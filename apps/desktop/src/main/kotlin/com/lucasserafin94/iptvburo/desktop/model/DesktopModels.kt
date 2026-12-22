@@ -8,6 +8,9 @@ import com.lucasserafin94.iptvburo.xtream.XtreamAccount
 import com.lucasserafin94.iptvburo.xtream.XtreamCatalogItem
 import com.lucasserafin94.iptvburo.xtream.XtreamContentType
 import com.lucasserafin94.iptvburo.xtream.XtreamEpisode
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 data class ImportedCatalog(
     val source: Source,
@@ -141,13 +144,12 @@ sealed interface XtreamPlaybackTarget {
      * shape entirely — `/timeshift/…` rather than `/live/…` — and because the watch progress has to
      * be filed separately: last night's film on a channel is not the channel.
      *
-     * [startLocal] is already formatted as the provider expects, `YYYY-MM-DD:HH-MM` in the
-     * provider's own local time. Formatted by the caller because only it knows which zone the
-     * guide was reported in.
+     * The start stays an instant until the URL is built: the recorder is asked in the provider's
+     * own local time, and only the session knows what clock the provider runs on.
      */
     class CatchUp(
         val providerId: String,
-        val startLocal: String,
+        val startEpochSeconds: Long,
         val durationMinutes: Int,
         override val contentKey: String,
     ) : XtreamPlaybackTarget {
@@ -155,3 +157,7 @@ sealed interface XtreamPlaybackTarget {
             "XtreamPlaybackTarget.CatchUp(providerId=<redacted>, minutes=$durationMinutes)"
     }
 }
+
+/** Xtream's timeshift path takes `YYYY-MM-DD:HH-MM`, and accepts nothing else. */
+internal fun catchUpStart(startEpochSeconds: Long, zone: ZoneId): String =
+    DateTimeFormatter.ofPattern("yyyy-MM-dd:HH-mm").format(Instant.ofEpochSecond(startEpochSeconds).atZone(zone))

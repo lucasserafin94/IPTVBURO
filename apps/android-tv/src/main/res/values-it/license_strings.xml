@@ -71,4 +71,6 @@
     <string name="subscription_days_left">Lista: %1$d giorni · %2$s</string>
     <string name="subscription_last_day">Lista: ultimo giorno · %1$s</string>
     <string name="subscription_expired">Lista scaduta · %1$s</string>
+    <string name="subscription_ended_notice">L\'abbonamento di questa lista è scaduto. Il catalogo si apre, ma i video potrebbero non partire finché non lo rinnovi con chi ti ha fornito la lista.</string>
+    <string name="subscription_blocked_notice">Il provider ha bloccato questo abbonamento. Il catalogo si apre, ma i video potrebbero non partire. Contatta chi ti ha fornito la lista.</string>
 </resources>

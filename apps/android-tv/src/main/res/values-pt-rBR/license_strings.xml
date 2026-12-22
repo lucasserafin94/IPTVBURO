@@ -71,4 +71,6 @@
     <string name="subscription_days_left">Lista: %1$d dias · %2$s</string>
     <string name="subscription_last_day">Lista: último dia · %1$s</string>
     <string name="subscription_expired">Lista vencida · %1$s</string>
+    <string name="subscription_ended_notice">A assinatura desta lista venceu. O catálogo abre, mas os vídeos podem não tocar até você renovar com quem forneceu a lista.</string>
+    <string name="subscription_blocked_notice">O provedor bloqueou esta assinatura. O catálogo abre, mas os vídeos podem não tocar. Fale com quem forneceu a lista.</string>
 </resources>

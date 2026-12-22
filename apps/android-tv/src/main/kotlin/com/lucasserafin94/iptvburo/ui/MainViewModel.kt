@@ -96,6 +96,7 @@ import com.lucasserafin94.iptvburo.metadata.TmdbServiceShelf
 import com.lucasserafin94.iptvburo.domain.model.Source
 import com.lucasserafin94.iptvburo.domain.model.SourceType
 import com.lucasserafin94.iptvburo.metadata.CriticScores
+import com.lucasserafin94.iptvburo.xtream.XtreamAccountStanding
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.ArrayDeque
@@ -3168,6 +3169,7 @@ class MainViewModel @Inject constructor(
                     finishSuccessfulImport(
                         importedItemCount = result.totalItemCount,
                         method = SourceImportMethod.XTREAM,
+                        standing = result.accountStanding,
                     )
                 } catch (cancelled: CancellationException) {
                     mutableState.update { state ->
@@ -5253,6 +5255,7 @@ class MainViewModel @Inject constructor(
     private fun finishSuccessfulImport(
         importedItemCount: Int,
         method: SourceImportMethod,
+        standing: XtreamAccountStanding = XtreamAccountStanding.USABLE,
     ) {
         backStack.clear()
         downloadRateReporter.clear()
@@ -5262,6 +5265,7 @@ class MainViewModel @Inject constructor(
                 lastImportedChannelCount = importedItemCount,
                 hasImportError = false,
                 lastImportMethod = method,
+                lastImportStanding = standing,
                 stalkerFailure = null,
                 xtreamImportStage = null,
                 downloadBytesPerSecond = null,

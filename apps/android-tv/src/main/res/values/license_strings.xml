@@ -71,4 +71,6 @@
     <string name="subscription_days_left">Playlist: %1$d days · %2$s</string>
     <string name="subscription_last_day">Playlist: last day · %1$s</string>
     <string name="subscription_expired">Playlist expired · %1$s</string>
+    <string name="subscription_ended_notice">This playlist\'s subscription has expired. The catalogue opens, but videos may not play until you renew it with whoever provided the playlist.</string>
+    <string name="subscription_blocked_notice">The provider has blocked this subscription. The catalogue opens, but videos may not play. Contact whoever provided the playlist.</string>
 </resources>

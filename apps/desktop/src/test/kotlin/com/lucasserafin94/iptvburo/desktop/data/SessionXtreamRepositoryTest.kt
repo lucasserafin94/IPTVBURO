@@ -1,9 +1,11 @@
 package com.lucasserafin94.iptvburo.desktop.data
 
 import com.lucasserafin94.iptvburo.desktop.model.XtreamPlaybackTarget
+import com.lucasserafin94.iptvburo.desktop.model.catchUpStart
 import com.lucasserafin94.iptvburo.desktop.security.XtreamLoginInput
 import com.lucasserafin94.iptvburo.xtream.XtreamClient
 import com.lucasserafin94.iptvburo.xtream.XtreamContentType
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -13,8 +15,10 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 
 class SessionXtreamRepositoryTest {
     private lateinit var server: MockWebServer
@@ -181,6 +185,32 @@ class SessionXtreamRepositoryTest {
 
         repository.clear()
         assertNull(repository.summary())
+    }
+
+    @Test
+    fun `a recording is asked for on the provider's clock`() {
+        val start = 1_760_000_000L
+        val target = XtreamPlaybackTarget.CatchUp("7", start, durationMinutes = 60, contentKey = "k")
+        fun requestedStart(serverInfo: String): String {
+            // By action, not in order: the second sign-in reads the channels from disk.
+            server.dispatcher =
+                object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        jsonResponse(
+                            when (request.requestUrl?.queryParameter("action")) {
+                                null -> """{"user_info":{"auth":1},"server_info":$serverInfo}"""
+                                "get_live_streams" -> syntheticLiveCatalog(size = 1)
+                                else -> "[]"
+                            },
+                        )
+                }
+            repository.authenticateAndLoadInitial(loginInput())
+            return repository.buildConfirmedPlaybackUri(target).path.split("/").first { it.startsWith("2025-") }
+        }
+
+        assertEquals("2025-10-09:09-53", requestedStart("""{"timezone":"Europe/London"}"""))
+        assertEquals("2025-10-09:17-53", requestedStart("""{"timezone":"Asia/Tokyo"}"""))
+        assertEquals(catchUpStart(start, ZoneId.systemDefault()), requestedStart("{}"))
     }
 
     @Test

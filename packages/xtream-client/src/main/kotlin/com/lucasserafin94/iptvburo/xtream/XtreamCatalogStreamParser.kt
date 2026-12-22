@@ -72,8 +72,11 @@ internal class XtreamCatalogStreamParser(
                     // Some panels return {"0": {...}, "1": {...}} instead of an array.
                     reader.beginObject()
                     while (reader.hasNext()) {
-                        reader.nextName()
-                        if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                        val key = reader.nextName()
+                        if (key == "user_info") {
+                            reader.requireAcceptedAccount()
+                            skipped += 1
+                        } else if (reader.peek() == JsonToken.BEGIN_OBJECT) {
                             consumeEntry()
                         } else {
                             reader.skipValue()
@@ -125,7 +128,8 @@ internal class XtreamCatalogStreamParser(
                 "container_extension" -> containerExtension = reader.readScalarString()
                 artworkField -> artworkUrl = reader.readScalarString()
                 "year" -> year = reader.readScalarString()?.toIntOrNull()
-                "rating_5based" -> rating = reader.readScalarString()?.toDoubleOrNull()
+                // Only a value replaces what `rating` already gave: panels send it null or empty.
+                "rating_5based" -> reader.readScalarString()?.toDoubleOrNull()?.let { rating = it }
                 // `rating` is out of ten and `rating_5based` out of five; the catalogue keeps five.
                 // Taken as it came, a provider sending only `rating` put 7,4 beside titles scored
                 // 3,7 by the others, and the "★ 4+" filter let every one of them through.
@@ -247,5 +251,32 @@ internal class XtreamCatalogStreamParser(
         const val MAX_PROVIDER_ID_LENGTH = 256
         const val MAX_NAME_LENGTH = 512
         val EXTENSION_PATTERN = Regex("[a-z0-9]{1,10}")
+    }
+}
+
+/**
+ * Refuses the login answer a panel gives to any request from an account it no longer accepts.
+ *
+ * It arrives with HTTP 200 and in the shape of an index-keyed list, so without this it read as an
+ * account that owns nothing. Shared by the two list parsers.
+ */
+internal fun JsonReader.requireAcceptedAccount() {
+    if (peek() != JsonToken.BEGIN_OBJECT) return skipValue()
+    var refused = false
+    beginObject()
+    while (hasNext()) {
+        if (nextName() == "auth") {
+            when (peek()) {
+                JsonToken.BOOLEAN -> refused = !nextBoolean()
+                JsonToken.STRING, JsonToken.NUMBER -> refused = nextString().trim().lowercase() in setOf("0", "false", "no")
+                else -> skipValue()
+            }
+        } else {
+            skipValue()
+        }
+    }
+    endObject()
+    if (refused) {
+        throw XtreamClientException(XtreamFailureReason.AUTHENTICATION, "The Xtream server rejected the account.")
     }
 }

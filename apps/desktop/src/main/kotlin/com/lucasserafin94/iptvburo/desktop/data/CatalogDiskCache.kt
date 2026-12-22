@@ -77,7 +77,9 @@ internal class CatalogDiskCache(
                     }
 
                 val itemCount = input.readInt()
-                if (itemCount !in 0..MAX_ITEMS) return null
+                // Nothing is not worth remembering: it is what a refused account once left here, and
+                // a library must not stay empty for as long as this file is fresh.
+                if (itemCount !in 1..MAX_ITEMS) return null
                 val catalog = CompactXtreamCatalog(contentType)
                 repeat(itemCount) {
                     catalog.add(
@@ -112,6 +114,7 @@ internal class CatalogDiskCache(
         catalog: CompactXtreamCatalog,
         categories: List<XtreamCategory>,
     ) {
+        if (catalog.size == 0) return
         runCatching {
             Files.createDirectories(directory)
             val target = fileFor(contentType)

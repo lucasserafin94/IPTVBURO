@@ -3,6 +3,7 @@ package com.lucasserafin94.iptvburo.desktop.data
 import com.lucasserafin94.iptvburo.desktop.DebugLog
 import com.lucasserafin94.iptvburo.desktop.model.XtreamCatalogPage
 import com.lucasserafin94.iptvburo.desktop.model.XtreamPlaybackTarget
+import com.lucasserafin94.iptvburo.desktop.model.catchUpStart
 import com.lucasserafin94.iptvburo.desktop.model.XtreamSessionSummary
 import com.lucasserafin94.iptvburo.desktop.security.XtreamLoginInput
 import com.lucasserafin94.iptvburo.domain.model.ContentIdentity
@@ -803,7 +804,11 @@ class SessionXtreamRepository(
                         .buildTimeshiftUrl(
                             credentials = credentials,
                             providerId = target.providerId,
-                            startLocal = target.startLocal,
+                            startLocal =
+                                catchUpStart(
+                                    target.startEpochSeconds,
+                                    synchronized(lock) { account?.serverTimeZone } ?: java.time.ZoneId.systemDefault(),
+                                ),
                             durationMinutes = target.durationMinutes,
                         ).toUri()
             }

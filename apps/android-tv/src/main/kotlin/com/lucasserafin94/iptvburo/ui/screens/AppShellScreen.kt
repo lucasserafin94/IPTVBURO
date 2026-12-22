@@ -207,6 +207,7 @@ import com.lucasserafin94.iptvburo.ui.theme.BuroSurface
 import com.lucasserafin94.iptvburo.ui.theme.BuroSurfaceRaised
 import com.lucasserafin94.iptvburo.ui.theme.BuroTextPrimary
 import com.lucasserafin94.iptvburo.ui.theme.BuroTextSecondary
+import com.lucasserafin94.iptvburo.xtream.XtreamAccountStanding
 
 @Composable
 fun AppShellScreen(
@@ -698,6 +699,7 @@ fun AppShellScreen(
                             lastImportedChannelCount = state.lastImportedChannelCount,
                             hasImportError = state.hasImportError,
                             lastImportMethod = state.lastImportMethod,
+                            lastImportStanding = state.lastImportStanding,
                             stalkerFailure = state.stalkerFailure,
                             xtreamImportStage = state.xtreamImportStage,
                             downloadBytesPerSecond = state.downloadBytesPerSecond,
@@ -1868,6 +1870,7 @@ private fun SourcesContent(
     lastImportedChannelCount: Int?,
     hasImportError: Boolean,
     lastImportMethod: SourceImportMethod?,
+    lastImportStanding: XtreamAccountStanding,
     stalkerFailure: StalkerFailureUi?,
     xtreamImportStage: XtreamImportStageUi?,
     downloadBytesPerSecond: Long?,
@@ -1902,6 +1905,7 @@ private fun SourcesContent(
                     lastImportedChannelCount = lastImportedChannelCount,
                     hasImportError = hasImportError,
                     lastImportMethod = lastImportMethod,
+                    lastImportStanding = lastImportStanding,
                     stalkerFailure = stalkerFailure,
                     xtreamImportStage = xtreamImportStage,
                     isImporting = isImporting,
@@ -1929,6 +1933,7 @@ private fun SourcesContent(
                         lastImportedChannelCount = lastImportedChannelCount,
                         hasImportError = hasImportError,
                         lastImportMethod = lastImportMethod,
+                        lastImportStanding = lastImportStanding,
                         stalkerFailure = stalkerFailure,
                         xtreamImportStage = xtreamImportStage,
                         isImporting = isImporting,
@@ -2021,6 +2026,7 @@ private fun SourcesHeading(
     lastImportedChannelCount: Int?,
     hasImportError: Boolean,
     lastImportMethod: SourceImportMethod?,
+    lastImportStanding: XtreamAccountStanding,
     stalkerFailure: StalkerFailureUi?,
     xtreamImportStage: XtreamImportStageUi?,
     isImporting: Boolean,
@@ -2095,6 +2101,20 @@ private fun SourcesHeading(
                 fontSize = 14.sp,
                 modifier = Modifier.padding(top = 8.dp),
             )
+            val warning =
+                when (lastImportStanding) {
+                    XtreamAccountStanding.EXPIRED -> R.string.subscription_ended_notice
+                    XtreamAccountStanding.BLOCKED -> R.string.subscription_blocked_notice
+                    XtreamAccountStanding.USABLE -> null
+                }
+            if (warning != null && !hasImportError) {
+                Text(
+                    text = stringResource(warning),
+                    color = BuroDanger,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
     }
 }

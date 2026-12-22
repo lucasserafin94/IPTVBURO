@@ -1,5 +1,6 @@
 package com.lucasserafin94.iptvburo.xtream
 
+import java.time.ZoneId
 import okhttp3.HttpUrl
 
 data class XtreamCredentials(
@@ -26,7 +27,36 @@ data class XtreamAccount(
      * must show nothing rather than a warning about a subscription that is fine.
      */
     val expiresAtEpochSeconds: Long? = null,
-)
+    /**
+     * The clock the panel runs on, from `server_info.timezone`; null when it names none or an
+     * unknown one.
+     *
+     * A programme's times arrive as epochs and need no zone. The recorder does not take epochs:
+     * it is asked for a start in the server's own wall-clock time.
+     */
+    val serverTimeZone: ZoneId? = null,
+) {
+    /**
+     * Whether the subscription can be watched, as opposed to merely signed in to.
+     *
+     * Many panels keep answering `auth = 1` for a line that has run out or been blocked, so the
+     * whole catalogue imports and then nothing plays. Only the three words known to mean that are
+     * believed: panels write all sorts of things for an account that is fine.
+     */
+    fun standing(nowEpochSeconds: Long): XtreamAccountStanding =
+        when {
+            status?.trim()?.lowercase() in BLOCKED_STATUSES -> XtreamAccountStanding.BLOCKED
+            status?.trim().equals("expired", ignoreCase = true) -> XtreamAccountStanding.EXPIRED
+            expiresAtEpochSeconds != null && expiresAtEpochSeconds <= nowEpochSeconds -> XtreamAccountStanding.EXPIRED
+            else -> XtreamAccountStanding.USABLE
+        }
+
+    private companion object {
+        val BLOCKED_STATUSES = setOf("banned", "disabled")
+    }
+}
+
+enum class XtreamAccountStanding { USABLE, EXPIRED, BLOCKED }
 
 enum class XtreamContentType {
     LIVE,

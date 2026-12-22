@@ -4,6 +4,7 @@ import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -717,6 +718,100 @@ class XtreamClientTest {
         assertThrows(IllegalArgumentException::class.java) {
             XtreamClient(maximumResponseBytes = 1024, maximumBufferedBytes = 2048)
         }
+    }
+
+    @Test
+    fun `a line break in a synopsis does not leave it encoded`() {
+        val text = "Primeira linha.\r\n\tSegunda linha, com acentuação."
+        val encoded = java.util.Base64.getEncoder().encodeToString(text.toByteArray())
+        server.enqueue(
+            MockResponse().setBody("""{"epg_listings":[{"title":"Filme","description":"$encoded"}]}"""),
+        )
+
+        assertEquals(text, client.shortEpg(credentials(), "42").programs.single().description)
+    }
+
+    @Test
+    fun `a refused account is not an empty catalogue`() {
+        repeat(2) { server.enqueue(MockResponse().setBody("""{"user_info":{"username":"x","auth":0}}""")) }
+
+        val catalogue =
+            assertThrows(XtreamClientException::class.java) {
+                client.catalog(credentials(), XtreamContentType.MOVIE)
+            }
+        val categories =
+            assertThrows(XtreamClientException::class.java) {
+                client.categories(credentials(), XtreamContentType.MOVIE)
+            }
+
+        assertEquals(XtreamFailureReason.AUTHENTICATION, catalogue.reason)
+        assertEquals(XtreamFailureReason.AUTHENTICATION, categories.reason)
+    }
+
+    @Test
+    fun `an empty five-point rating keeps the one already read`() {
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                [{"stream_id":1,"name":"A","rating":"7.4","rating_5based":null},
+                 {"stream_id":2,"name":"B","rating":"7.4","rating_5based":""},
+                 {"stream_id":3,"name":"C","rating_5based":"4.1","rating":"9"}]
+                """.trimIndent(),
+            ),
+        )
+
+        val ratings = client.catalog(credentials(), XtreamContentType.MOVIE).items.map { it.rating }
+
+        assertEquals(listOf(3.7, 3.7, 4.1), ratings)
+    }
+
+    @Test
+    fun `a download that stops short is a connection problem, broken JSON is the provider's`() {
+        fun reasonFor(response: MockResponse): XtreamFailureReason {
+            server.enqueue(response)
+            return assertThrows(XtreamClientException::class.java) {
+                client.catalog(credentials(), XtreamContentType.MOVIE)
+            }.reason
+        }
+        val body = """[{"stream_id":1,"name":"A"},{"stream_id":2,"name":"${"B".repeat(4_096)}"}]"""
+
+        assertEquals(
+            XtreamFailureReason.NETWORK,
+            reasonFor(MockResponse().setBody(body).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)),
+        )
+        assertEquals(XtreamFailureReason.NETWORK, reasonFor(MockResponse().setBody("""[{"stream_id":1,"name":"A"},""")))
+        assertEquals(XtreamFailureReason.INVALID_RESPONSE, reasonFor(MockResponse().setBody("[{stream_id=1]")))
+        assertEquals(
+            XtreamFailureReason.INVALID_RESPONSE,
+            reasonFor(MockResponse().setBody(okio.Buffer().writeUtf8("[{\"name\":\"").writeByte(0xE9).writeUtf8("\"}]"))),
+        )
+    }
+
+    @Test
+    fun `authenticate reads the clock the panel runs on`() {
+        fun zoneOf(serverInfo: String) =
+            server.enqueue(MockResponse().setBody("""{"user_info":{"auth":1},"server_info":$serverInfo}"""))
+                .let { client.authenticate(credentials()).serverTimeZone?.id }
+
+        assertEquals("Europe/London", zoneOf("""{"timezone":"Europe/London"}"""))
+        assertNull(zoneOf("""{"timezone":"Somewhere/Else"}"""))
+        assertNull(zoneOf("{}"))
+    }
+
+    @Test
+    fun `an account that signs in but cannot watch is told apart`() {
+        val now = 1_790_000_000L
+        fun standing(status: String?, expires: Long? = null) =
+            XtreamAccount(true, status, null, null, null, emptySet(), expires).standing(now)
+
+        assertEquals(XtreamAccountStanding.EXPIRED, standing("Expired"))
+        assertEquals(XtreamAccountStanding.EXPIRED, standing("Active", now - 1))
+        assertEquals(XtreamAccountStanding.BLOCKED, standing("BANNED"))
+        assertEquals(XtreamAccountStanding.BLOCKED, standing("disabled", now - 1))
+        assertEquals(XtreamAccountStanding.USABLE, standing("Active", now + 1))
+        // Panels use other words for accounts that work.
+        assertEquals(XtreamAccountStanding.USABLE, standing("Trial"))
+        assertEquals(XtreamAccountStanding.USABLE, standing(null))
     }
 
     private fun credentials(): XtreamCredentials =

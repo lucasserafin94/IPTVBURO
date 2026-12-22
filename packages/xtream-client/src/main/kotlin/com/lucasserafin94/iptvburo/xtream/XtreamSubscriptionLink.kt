@@ -52,17 +52,31 @@ object XtreamSubscriptionParser {
 
         val fromQuery = url.queryParameter("username") to url.queryParameter("password")
         val fromUserInfo = url.username.ifBlank { null } to url.password.ifBlank { null }
-        val fromPath = credentialsFromPath(url.pathSegments)
+        val segments = url.pathSegments.filterNot(String::isBlank)
+        val marker = credentialMarker(segments)
+        val fromPath = marker?.let { segments[it + 1] to segments[it + 2] } ?: (null to null)
 
-        val (username, password) =
+        val credentials =
             listOf(fromQuery, fromUserInfo, fromPath)
                 .firstOrNull { (user, secret) -> !user.isNullOrBlank() && !secret.isNullOrBlank() }
                 ?: return null
+        val (username, password) = credentials
+
+        // Everything from the marker on is the login and the file it opens, not where the server
+        // is. Left in, it became the address the app asks — and the credentials with it.
+        val server =
+            if (marker == null || credentials !== fromPath) {
+                url
+            } else {
+                url.newBuilder().encodedPath("/").query(null).fragment(null)
+                    .apply { segments.take(marker).forEach(::addPathSegment) }
+                    .build()
+            }
 
         // Re-parsed through the ordinary parser rather than trimmed here, so a link and a typed
         // host end up at exactly the same endpoint. Two ways of reaching the same server that
         // disagreed by a trailing path would be a bug nobody could see.
-        val endpoint = runCatching { XtreamEndpointParser.parse(withScheme) }.getOrNull() ?: return null
+        val endpoint = runCatching { XtreamEndpointParser.parse(server.toString()) }.getOrNull() ?: return null
 
         return XtreamSubscriptionLink(
             endpoint = endpoint,
@@ -72,18 +86,17 @@ object XtreamSubscriptionParser {
     }
 
     /**
-     * The `/playlist/USER/PASS/m3u_plus` shape, and the `/live/USER/PASS/…` stream URLs.
+     * Where the `/playlist/USER/PASS/m3u_plus` shape, and the `/live/USER/PASS/…` stream URLs,
+     * announce a login; null when the path carries none.
      *
      * Only read when the segment before them says so. Two arbitrary path segments are not
      * credentials, and guessing they might be would turn a plain server address into a login with
      * nonsense in it.
      */
-    private fun credentialsFromPath(segments: List<String>): Pair<String?, String?> {
-        val clean = segments.filterNot(String::isBlank)
-        val marker = clean.indexOfFirst { segment -> segment.lowercase() in CREDENTIAL_PATH_MARKERS }
-        if (marker < 0 || clean.size < marker + 3) return null to null
-        return clean[marker + 1] to clean[marker + 2]
-    }
+    private fun credentialMarker(segments: List<String>): Int? =
+        segments
+            .indexOfFirst { segment -> segment.lowercase() in CREDENTIAL_PATH_MARKERS }
+            .takeIf { it >= 0 && segments.size >= it + 3 }
 
     private val SCHEME_PATTERN = Regex("^[A-Za-z][A-Za-z0-9+.-]*://")
     private val ALLOWED_SCHEMES = setOf("http", "https")

@@ -35,13 +35,12 @@ internal object CatchUpPolicy {
     }
 
     /**
-     * The start as the timeshift path wants it: `YYYY-MM-DD:HH-MM`, in local wall-clock time.
+     * The start as the timeshift path wants it: `YYYY-MM-DD:HH-MM`, on the clock of [zone].
      *
-     * Local, not UTC, and deliberately the device's own zone — the same choice the desktop makes.
-     * The guide the viewer pressed is expressed in that clock, and Xtream's timeshift endpoint
-     * takes the provider's wall-clock time; converting to UTC asked for a programme hours away.
+     * The recorder reads it on the provider's clock, so that is the zone to ask with. The device's
+     * own is right only for viewers who live where their provider does.
      */
-    fun startLocal(startEpochSeconds: Long, zone: ZoneId = ZoneId.systemDefault()): String =
+    fun startLocal(startEpochSeconds: Long, zone: ZoneId): String =
         START_FORMAT.format(Instant.ofEpochSecond(startEpochSeconds).atZone(zone))
 
     /** The programme's length, clamped to what the client will request. */

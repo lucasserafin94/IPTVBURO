@@ -4,10 +4,13 @@ import java.io.ByteArrayOutputStream
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.time.ZoneId
 import java.util.Base64
 import java.util.concurrent.TimeUnit
+import com.google.gson.stream.MalformedJsonException
 import com.lucasserafin94.iptvburo.playlist.XmltvParser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -110,6 +113,10 @@ class XtreamClient(
             // about a subscription that is in no trouble. Zero is treated the same way: no panel
             // means the epoch, it means the field was never filled in.
             expiresAtEpochSeconds = userInfo.flexibleLong("exp_date")?.takeIf { it > 0L },
+            serverTimeZone =
+                root.objectOrNull("server_info")
+                    ?.stringOrNull("timezone")
+                    ?.let { zone -> runCatching { ZoneId.of(zone) }.getOrNull() },
         )
     }
 
@@ -401,9 +408,9 @@ class XtreamClient(
      * A past programme from a channel's catch-up recorder.
      *
      * Xtream's timeshift path is `/timeshift/user/pass/<minutes>/<start>/<id>.ts`, where the start
-     * is the provider's own local time in `YYYY-MM-DD:HH-MM` — not UTC, and not an epoch. The
-     * caller therefore has to hand over an already-formatted local start, because only it knows
-     * which zone the provider reports its guide in.
+     * is the provider's own local time in `YYYY-MM-DD:HH-MM` — not UTC, and not an epoch, and not
+     * the viewer's clock either. The caller formats it with [XtreamAccount.serverTimeZone], and
+     * with the device's zone only when the panel does not name one.
      *
      * The duration is in minutes and is the length of the programme rather than the size of the
      * archive: asking for more than was recorded returns whatever exists, but asking for a whole
@@ -711,10 +718,16 @@ class XtreamClient(
                 )
             } catch (error: XtreamClientException) {
                 throw error
+            } catch (error: MalformedJsonException) {
+                throw undecodableCatalog(error)
+            } catch (error: CharacterCodingException) {
+                throw undecodableCatalog(error)
             } catch (error: IOException) {
+                // What is left is the connection: a reset, a timeout, or a body that stopped short.
+                // Trying again helps, and blaming the provider's format does not.
                 throw XtreamClientException(
-                    XtreamFailureReason.INVALID_RESPONSE,
-                    "The Xtream catalog response could not be decoded safely.",
+                    XtreamFailureReason.NETWORK,
+                    "The Xtream catalog download was interrupted.",
                     error,
                 )
             } catch (error: IllegalStateException) {
@@ -992,11 +1005,22 @@ class XtreamClient(
                 .decode(java.nio.ByteBuffer.wrap(bytes))
                 .toString()
                 .trim()
-            decoded.takeIf { value -> value.isNotBlank() && value.none(Char::isISOControl) } ?: clean
+            decoded.takeIf { value -> 
+                // A synopsis is allowed its line breaks; any other control character means this was
+                // never text.
+                value.isNotBlank() && value.none { it.isISOControl() && it !in "\n\r\t" }
+            } ?: clean
         }.getOrDefault(clean)
     }
 
     private fun isPlausibleEpochSeconds(value: Long): Boolean = value in MINIMUM_EPG_EPOCH_SECONDS..MAXIMUM_EPG_EPOCH_SECONDS
+
+    private fun undecodableCatalog(cause: IOException): XtreamClientException =
+        XtreamClientException(
+            XtreamFailureReason.INVALID_RESPONSE,
+            "The Xtream catalog response could not be decoded safely.",
+            cause,
+        )
 
     private fun invalidResponse(message: String): XtreamClientException =
         XtreamClientException(XtreamFailureReason.INVALID_RESPONSE, message)

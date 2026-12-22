@@ -658,6 +658,10 @@ data class DesktopStrings(
                             subscriptionDaysLeft = "Lista: %1${'$'}d días · %2${'$'}s",
                             subscriptionLastDay = "Lista: último día · %s",
                             subscriptionExpired = "Lista vencida · %s",
+                            subscriptionEndedNotice =
+                                "La suscripción de esta lista ha vencido. El catálogo se abre, pero es posible que los vídeos no se reproduzcan hasta que la renueves con quien te proporcionó la lista.",
+                            subscriptionBlockedNotice =
+                                "El proveedor ha bloqueado esta suscripción. El catálogo se abre, pero es posible que los vídeos no se reproduzcan. Contacta con quien te proporcionó la lista.",
                             updateAvailable = "Nueva versión %s · Actualizar",
                             diagnosticsAction = "Diagnóstico",
                             diagnosticsTitle = "Diagnóstico de conexión",
@@ -1450,6 +1454,10 @@ data class DesktopStrings(
                             subscriptionDaysLeft = "Lista: %1${'$'}d dias · %2${'$'}s",
                             subscriptionLastDay = "Lista: último dia · %s",
                             subscriptionExpired = "Lista vencida · %s",
+                            subscriptionEndedNotice =
+                                "A assinatura desta lista venceu. O catálogo abre, mas os vídeos podem não tocar até você renovar com quem forneceu a lista.",
+                            subscriptionBlockedNotice =
+                                "O provedor bloqueou esta assinatura. O catálogo abre, mas os vídeos podem não tocar. Fale com quem forneceu a lista.",
                             updateAvailable = "Nova versão %s · Atualizar",
                             diagnosticsAction = "Diagnóstico",
                             diagnosticsTitle = "Diagnóstico da ligação",
@@ -2242,6 +2250,10 @@ data class DesktopStrings(
                             subscriptionDaysLeft = "Playlist: %1${'$'}d days · %2${'$'}s",
                             subscriptionLastDay = "Playlist: last day · %s",
                             subscriptionExpired = "Playlist expired · %s",
+                            subscriptionEndedNotice =
+                                "This playlist's subscription has expired. The catalogue opens, but videos may not play until you renew it with whoever provided the playlist.",
+                            subscriptionBlockedNotice =
+                                "The provider has blocked this subscription. The catalogue opens, but videos may not play. Contact whoever provided the playlist.",
                             updateAvailable = "New version %s · Update",
                             diagnosticsAction = "Diagnostics",
                             diagnosticsTitle = "Connection diagnostics",
@@ -3033,6 +3045,10 @@ data class DesktopStrings(
                             subscriptionDaysLeft = "Liste: %1${'$'}d Tage · %2${'$'}s",
                             subscriptionLastDay = "Liste: letzter Tag · %s",
                             subscriptionExpired = "Liste abgelaufen · %s",
+                            subscriptionEndedNotice =
+                                "Das Abo dieser Liste ist abgelaufen. Der Katalog öffnet sich, aber Videos lassen sich möglicherweise erst abspielen, wenn du es beim Anbieter der Liste verlängerst.",
+                            subscriptionBlockedNotice =
+                                "Der Anbieter hat dieses Abo gesperrt. Der Katalog öffnet sich, aber Videos lassen sich möglicherweise nicht abspielen. Wende dich an den Anbieter der Liste.",
                             updateAvailable = "Neue Version %s · Aktualisieren",
                             diagnosticsAction = "Diagnose",
                             diagnosticsTitle = "Verbindungsdiagnose",
@@ -3829,6 +3845,10 @@ data class DesktopStrings(
                             subscriptionDaysLeft = "Lista: %1${'$'}d giorni · %2${'$'}s",
                             subscriptionLastDay = "Lista: ultimo giorno · %s",
                             subscriptionExpired = "Lista scaduta · %s",
+                            subscriptionEndedNotice =
+                                "L'abbonamento di questa lista è scaduto. Il catalogo si apre, ma i video potrebbero non partire finché non lo rinnovi con chi ti ha fornito la lista.",
+                            subscriptionBlockedNotice =
+                                "Il provider ha bloccato questo abbonamento. Il catalogo si apre, ma i video potrebbero non partire. Contatta chi ti ha fornito la lista.",
                             updateAvailable = "Nuova versione %s · Aggiorna",
                             diagnosticsAction = "Diagnostica",
                             diagnosticsTitle = "Diagnostica della connessione",
@@ -5050,6 +5070,9 @@ data class ScreenStrings(
     val subscriptionDaysLeft: String,
     val subscriptionLastDay: String,
     val subscriptionExpired: String,
+    /** Said once after connecting: the list opened, and still nothing may play from it. */
+    val subscriptionEndedNotice: String,
+    val subscriptionBlockedNotice: String,
     /** The header chip that says a newer app version exists; takes the version. Clicking it updates. */
     val updateAvailable: String,
     /**

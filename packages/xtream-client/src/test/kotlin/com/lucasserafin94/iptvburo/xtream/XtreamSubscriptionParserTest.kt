@@ -41,6 +41,8 @@ class XtreamSubscriptionParserTest {
 
         assertEquals("assinante", link?.username)
         assertEquals("segredo", link?.password)
+        // This is what fills the server field, and what every request is then built on.
+        assertEquals("http://exemplo.test:8080/", link?.endpoint?.baseUrl.toString())
     }
 
     @Test
@@ -50,6 +52,16 @@ class XtreamSubscriptionParserTest {
 
         assertEquals("assinante", link?.username)
         assertEquals("segredo", link?.password)
+        assertEquals("http://exemplo.test:8080/", link?.endpoint?.baseUrl.toString())
+    }
+
+    @Test
+    fun `a server that lives under a path keeps it`() {
+        val link = XtreamSubscriptionParser.parse("http://exemplo.test/painel/movie/assinante/segredo/9.mp4?token=x")
+
+        assertEquals(XtreamEndpointParser.parse("http://exemplo.test/painel").baseUrl, link?.endpoint?.baseUrl)
+        assertEquals("/painel", link?.endpoint?.baseUrl?.encodedPath?.trimEnd('/'))
+        assertEquals("assinante", link?.username)
     }
 
     @Test

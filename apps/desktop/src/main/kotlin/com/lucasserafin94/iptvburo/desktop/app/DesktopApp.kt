@@ -154,6 +154,7 @@ import com.lucasserafin94.iptvburo.desktop.ui.DesktopStrings
 import com.lucasserafin94.iptvburo.desktop.ui.LocalDesktopStrings
 import com.lucasserafin94.iptvburo.desktop.ui.LocalProviderLogos
 import com.lucasserafin94.iptvburo.desktop.ui.strings
+import com.lucasserafin94.iptvburo.xtream.XtreamAccountStanding
 import com.lucasserafin94.iptvburo.xtream.XtreamEpgProgram
 import com.lucasserafin94.iptvburo.desktop.update.DESKTOP_VERSION
 import com.lucasserafin94.iptvburo.desktop.update.DesktopRelease
@@ -964,6 +965,7 @@ fun DesktopApp(
                 )
                 XtreamStatusBanner(
                     status = appState.xtreamStatus,
+                    accountWarning = appState.accountWarning,
                     modifier =
                         Modifier
                             .align(Alignment.BottomEnd)
@@ -3522,10 +3524,18 @@ private fun ImportStatusBanner(
 @Composable
 private fun XtreamStatusBanner(
     status: XtreamStatus,
+    accountWarning: XtreamAccountStanding?,
     modifier: Modifier,
     onDismiss: () -> Unit,
 ) {
-    val message = (status as? XtreamStatus.Error)?.message ?: return
+    val text = strings.shareStrings.screens
+    val message =
+        (status as? XtreamStatus.Error)?.message
+            ?: when (accountWarning) {
+                XtreamAccountStanding.EXPIRED -> text.subscriptionEndedNotice
+                XtreamAccountStanding.BLOCKED -> text.subscriptionBlockedNotice
+                else -> return
+            }
     Row(
         modifier =
             modifier

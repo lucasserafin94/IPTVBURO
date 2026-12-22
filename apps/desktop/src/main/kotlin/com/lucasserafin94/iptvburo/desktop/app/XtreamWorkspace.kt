@@ -118,6 +118,7 @@ import com.lucasserafin94.iptvburo.desktop.data.contentIdentity
 import com.lucasserafin94.iptvburo.desktop.data.episodeContentKey
 import com.lucasserafin94.iptvburo.desktop.download.DISPLAY_LOCALE
 import com.lucasserafin94.iptvburo.desktop.model.XtreamPlaybackTarget
+import com.lucasserafin94.iptvburo.desktop.model.catchUpStart
 import com.lucasserafin94.iptvburo.desktop.platform.CastReceiver
 import com.lucasserafin94.iptvburo.desktop.platform.CastTarget
 import com.lucasserafin94.iptvburo.desktop.platform.DesktopPlatformCapabilities
@@ -2548,11 +2549,9 @@ private fun Long?.asClockTime(): String =
 /**
  * The replay target for one past programme, or null when it cannot be played.
  *
- * The start is formatted in the machine's own local zone, which is a deliberate choice and not an
- * oversight. Xtream's timeshift path takes wall-clock time rather than an epoch, and the guide it
- * serves is already expressed in the provider's local time — the same clock the viewer is reading
- * on screen. Converting to UTC here would ask for a programme an hour or three away from the one
- * they pressed.
+ * The start travels as the instant the guide gave. What the recorder is asked for is written on
+ * the provider's clock when the address is built, which is not the clock on this machine for
+ * anybody whose provider is in another country.
  *
  * Null when either time is missing: without both there is no start to ask for and no length to
  * bound the request, and guessing one would produce a recording that begins in the wrong place.
@@ -2566,11 +2565,12 @@ private fun catchUpTargetFor(
     val minutes = ((end - start) / 60L).toInt()
     if (minutes <= 0) return null
 
-    val local = java.time.Instant.ofEpochSecond(start).atZone(java.time.ZoneId.systemDefault())
-    val startLocal = CATCH_UP_START_FORMAT.format(local)
+    // This machine's clock, and only to name the recording: it is how the ones already in
+    // continue-watching were named.
+    val startLocal = catchUpStart(start, java.time.ZoneId.systemDefault())
     return XtreamPlaybackTarget.CatchUp(
         providerId = item.providerId,
-        startLocal = startLocal,
+        startEpochSeconds = start,
         // Capped rather than refused: a guide occasionally reports a programme running for days,
         // and clamping still plays the part that exists where refusing offers nothing at all.
         durationMinutes = minutes.coerceAtMost(MAX_CATCH_UP_MINUTES),
@@ -2579,10 +2579,6 @@ private fun catchUpTargetFor(
         contentKey = "catchup:${item.contentIdentity().key}:$startLocal",
     )
 }
-
-/** Xtream's timeshift path takes `YYYY-MM-DD:HH-MM`, and accepts nothing else. */
-private val CATCH_UP_START_FORMAT: java.time.format.DateTimeFormatter =
-    java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd:HH-mm")
 
 /** Matches the client's own ceiling, so a clamp here cannot still be refused there. */
 private const val MAX_CATCH_UP_MINUTES = 720
