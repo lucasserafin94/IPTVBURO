@@ -74,6 +74,61 @@ class WebServiceStateTest {
             folders.forEach(::assertForgotten)
         }
 
+    @Test
+    fun `sign-ins saved by an older version are erased once, and nothing else`() {
+        val session = DesktopStorage.localData().resolve("web-sessions").resolve("${SECOND_ADULT.id}-${WebServices.GODORAMA.id}.session")
+        lateinit var folders: List<Path>
+        withState(
+            before = { store ->
+                folders = signIn(ADULT) + signIn(SECOND_ADULT)
+                Files.createDirectories(session.parent)
+                Files.writeString(session, "simulated session")
+                store.setWebServiceEnabled(ADULT.id, WebServices.GODORAMA.id, true)
+                store.setFavorites(ADULT.id, setOf("movie:simulated:2020"))
+            },
+        ) { state, store ->
+            folders.forEach(::assertForgotten)
+            assertFalse(Files.exists(session))
+            assertTrue(state.webServiceIds.isEmpty())
+            assertTrue(store.webServiceIds(ADULT.id).isEmpty())
+            assertTrue(store.webSessionsCleared())
+            assertEquals(listOf(ADULT, SECOND_ADULT, KIDS).map { it.id }, state.profiles.map { it.id })
+            assertEquals(setOf("movie:simulated:2020"), store.favoritesForProfile(ADULT.id))
+        }
+    }
+
+    @Test
+    fun `the clean-up does not run again once it is done`() {
+        lateinit var folders: List<Path>
+        withState(
+            before = { store ->
+                store.markWebSessionsCleared()
+                folders = signIn(ADULT)
+            },
+        ) { _, _ ->
+            folders.forEach { folder -> assertTrue(Files.exists(folder.resolve("Cookies"))) }
+        }
+    }
+
+    @Test
+    fun `a sign-in that could not be erased is tried again at the next start`() {
+        // A folder where the file should be cannot be deleted while it has something inside.
+        val stuck = DesktopStorage.localData().resolve("web-sessions").resolve("${ADULT.id}-${WebServices.GODORAMA.id}.session")
+        try {
+            withState(
+                before = {
+                    Files.createDirectories(stuck)
+                    Files.writeString(stuck.resolve("held"), "simulated")
+                },
+            ) { _, store ->
+                assertFalse(store.webSessionsCleared())
+            }
+        } finally {
+            @OptIn(ExperimentalPathApi::class)
+            stuck.deleteRecursively()
+        }
+    }
+
     /** The folders a signed-in profile has, under the test storage root. */
     private fun signIn(profile: DesktopProfile): List<Path> {
         val local = DesktopStorage.localData()
@@ -93,12 +148,21 @@ class WebServiceStateTest {
         assertFalse(Files.exists(folder), "still signed in: ${folder.fileName}")
     }
 
-    private fun withState(block: (DesktopAppState, DesktopUserStore) -> Unit) {
+    private fun withState(
+        before: (DesktopUserStore) -> Unit = {},
+        block: (DesktopAppState, DesktopUserStore) -> Unit,
+    ) {
+        // Left by an earlier test or run, they would be erased in the background during this one.
+        listOf("webview2-profiles", "web-profiles", "web-sessions").forEach { root ->
+            @OptIn(ExperimentalPathApi::class)
+            DesktopStorage.localData().resolve(root).deleteRecursively()
+        }
         val node = Preferences.userRoot().node("com/lucasserafin94/iptvburo/test-${UUID.randomUUID()}")
         val temporary = Files.createTempDirectory("iptvburo-web-services")
         val store = DesktopUserStore(node)
         store.saveProfiles(listOf(ADULT, SECOND_ADULT, KIDS))
         store.setActiveProfile(ADULT.id)
+        before(store)
         val repository = SessionXtreamRepository(XtreamClient(httpClient = OkHttpClient()))
         val state =
             DesktopAppState(

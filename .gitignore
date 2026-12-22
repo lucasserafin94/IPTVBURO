@@ -25,6 +25,20 @@ apps/.recommenders/
 *.jks
 *.keystore
 *.p12
+*.pfx
+*.pem
+*.p8
+*.key
+*service-account*.json
+google-services.json
+token*.txt
+
+# Database copies and network captures: both can carry customer data and session tokens.
+*.sqlite
+*.sqlite-*
+*dump*.sql
+*.har
+
 keystore.properties
 .env
 .env.*

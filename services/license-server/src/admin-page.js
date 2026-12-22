@@ -612,11 +612,13 @@ export function adminPage() {
         + (info.metadataKey ? ' · com chave TMDb' : '')
         + (info.criticsKey ? ' · com chave OMDb' : '')
         + (info.state === 'PENDING' ? ' · enviado ' + dateTime(info.createdAt) + ', aguardando o cliente abrir o aplicativo' : '')
+        + (info.state === 'EXPIRED' ? ' · enviado ' + dateTime(info.createdAt) + ', senha apagada depois de 30 dias sem o aparelho buscar' : '')
         + (info.state === 'APPLIED' ? ' · aplicado ' + dateTime(info.appliedAt) : '')
         + (info.lastError ? ' · último erro: ' + esc(info.lastError) : '')
         + '</p>'
       : '<p class="sub" style="margin:4px 0 10px">Nenhuma lista atribuída por aqui ainda.</p>';
     return status
+      + '<p class="sub" style="margin:0 0 8px">As versões do aplicativo depois da 4.5.0 não recebem listas enviadas por aqui.</p>'
       + '<p class="sub" style="margin:0 0 8px">Envie só o que quiser mudar. Endereço, usuário e senha vão juntos; nome e chaves vão sozinhos. Campo em branco não mexe no que o aparelho já tem.</p>'
       + '<div class="row" style="margin:0 0 10px">'
       + '<label class="field" style="flex:2 1 260px"><span>Endereço do servidor</span><input id="prov-server-' + key + '" placeholder="http://provedor.exemplo:8080"></label>'
@@ -635,6 +637,7 @@ export function adminPage() {
   function provisioningStateLabel(state) {
     if (state === 'APPLIED') return '<span class="tag active">APLICADO</span>';
     if (state === 'FAILED') return '<span class="tag over">FALHOU</span>';
+    if (state === 'EXPIRED') return '<span class="tag over">EXPIROU, envie de novo</span>';
     return '<span class="tag trial">AGUARDANDO</span>';
   }
 

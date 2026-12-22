@@ -6,6 +6,7 @@ import com.lucasserafin94.iptvburo.data.diagnostics.ProviderProbe
 import com.lucasserafin94.iptvburo.data.diagnostics.XtreamProviderProbe
 import com.lucasserafin94.iptvburo.data.discovery.DataStoreShelfCache
 import com.lucasserafin94.iptvburo.data.discovery.ShelfCache
+import com.lucasserafin94.iptvburo.data.preferences.AndroidWebSessionCleaner
 import com.lucasserafin94.iptvburo.data.preferences.CatalogueGuard
 import com.lucasserafin94.iptvburo.data.preferences.CatalogueGuardPreferences
 import com.lucasserafin94.iptvburo.data.preferences.DataStoreOnboardingPreferences
@@ -17,6 +18,7 @@ import com.lucasserafin94.iptvburo.data.preferences.BannerSoundSettings
 import com.lucasserafin94.iptvburo.data.preferences.SubtitleSettings
 import com.lucasserafin94.iptvburo.data.preferences.WebServicePreferences
 import com.lucasserafin94.iptvburo.data.preferences.WebServiceSettings
+import com.lucasserafin94.iptvburo.data.preferences.WebSessionCleaner
 import com.lucasserafin94.iptvburo.data.preferences.OnboardingPreferences
 import com.lucasserafin94.iptvburo.data.licensing.AndroidLicenseClient
 import com.lucasserafin94.iptvburo.data.licensing.AndroidLicenseService
@@ -104,6 +106,11 @@ abstract class DataBindingsModule {
     abstract fun bindWebServiceSettings(
         implementation: WebServicePreferences,
     ): WebServiceSettings
+
+    @Binds
+    abstract fun bindWebSessionCleaner(
+        implementation: AndroidWebSessionCleaner,
+    ): WebSessionCleaner
 
     @Binds
     abstract fun bindBannerSoundSettings(

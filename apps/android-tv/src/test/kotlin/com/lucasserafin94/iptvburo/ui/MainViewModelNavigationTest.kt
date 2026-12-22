@@ -31,6 +31,7 @@ import com.lucasserafin94.iptvburo.data.local.entity.ProfileEntity
 import com.lucasserafin94.iptvburo.data.preferences.CatalogueGuard
 import com.lucasserafin94.iptvburo.data.preferences.BannerSoundSettings
 import com.lucasserafin94.iptvburo.data.preferences.WebServiceSettings
+import com.lucasserafin94.iptvburo.data.preferences.WebSessionCleaner
 import com.lucasserafin94.iptvburo.domain.model.WebServices
 import com.lucasserafin94.iptvburo.data.preferences.SubtitleSettings
 import com.lucasserafin94.iptvburo.data.local.dao.SeriesWatchDao
@@ -87,6 +88,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -187,6 +189,56 @@ class MainViewModelNavigationTest {
 
         assertEquals(before, viewModel.state.value.content)
         assertTrue(viewModel.state.value.enabledWebServiceIds.isEmpty())
+    }
+
+    @Test
+    fun `sign-ins saved by an older version are erased once`() = runTest {
+        val settings = FakeWebServiceSettings()
+        settings.setEnabled("simulated-profile", WebServices.all.first().id, true)
+        settings.claimSession("simulated-profile")
+        val cleaner = FakeWebSessionCleaner()
+
+        createViewModel(FakeCatalogRepository(), webServiceSettings = settings, webSessionCleaner = cleaner)
+        runCurrent()
+
+        assertEquals(1, cleaner.runs)
+        assertTrue(settings.enabledIds("simulated-profile").first().isEmpty())
+        assertNull(settings.owner)
+
+        createViewModel(FakeCatalogRepository(), webServiceSettings = settings, webSessionCleaner = cleaner)
+        runCurrent()
+
+        assertEquals("the clean-up must not run on every start", 1, cleaner.runs)
+    }
+
+    @Test
+    fun `erasing old sign-ins is tried again after a failure and touches no profile`() = runTest {
+        val settings = FakeWebServiceSettings()
+        val cleaner = FakeWebSessionCleaner(failures = 1)
+        val profiles = FakeProfileDao()
+
+        createViewModel(
+            FakeCatalogRepository(),
+            webServiceSettings = settings,
+            webSessionCleaner = cleaner,
+            profileDao = profiles,
+        )
+        runCurrent()
+        assertFalse(settings.retiredCleared)
+        val profilesBefore = profiles.observeAll().first()
+        assertTrue(profilesBefore.isNotEmpty())
+
+        createViewModel(
+            FakeCatalogRepository(),
+            webServiceSettings = settings,
+            webSessionCleaner = cleaner,
+            profileDao = profiles,
+        )
+        runCurrent()
+
+        assertTrue(settings.retiredCleared)
+        assertEquals(2, cleaner.runs)
+        assertEquals(profilesBefore, profiles.observeAll().first())
     }
 
     @Test
@@ -1243,6 +1295,7 @@ class MainViewModelNavigationTest {
         licenseService: AndroidLicenseService = FakeLicenseService,
         metadataKeyStore: MetadataKeyStore = FakeMetadataKeyStore,
         webServiceSettings: WebServiceSettings = FakeWebServiceSettings(),
+        webSessionCleaner: WebSessionCleaner = FakeWebSessionCleaner(),
         onboarding: OnboardingPreferences = FakeOnboardingPreferences,
         profileDao: ProfileDao = FakeProfileDao(),
         favoriteDao: FavoriteDao = FakeFavoriteDao(),
@@ -1321,6 +1374,7 @@ class MainViewModelNavigationTest {
             subtitlePreferences = FakeSubtitleSettings,
             bannerSoundPreferences = FakeBannerSoundSettings(),
             webServiceSettings = webServiceSettings,
+            webSessionCleaner = webSessionCleaner,
             logger = logger,
             // A real tester over fakes: these assertions never open the diagnostics screen, and a
             // null context degrades its local readings to "unknown" exactly as a device with no
@@ -1482,6 +1536,26 @@ private class FakeWebServiceSettings : WebServiceSettings {
 
     override suspend fun releaseSession() {
         owner = null
+    }
+
+    var retiredCleared = false
+
+    override suspend fun retiredSessionsCleared(): Boolean = retiredCleared
+
+    override suspend fun markRetiredSessionsCleared() {
+        enabled.value = emptyMap()
+        owner = null
+        retiredCleared = true
+    }
+}
+
+/** Counts the clean-ups, and fails the first [failures] of them. */
+private class FakeWebSessionCleaner(private var failures: Int = 0) : WebSessionCleaner {
+    var runs = 0
+
+    override suspend fun clear() {
+        runs++
+        if (failures-- > 0) error("simulated: no browser view on this device")
     }
 }
 

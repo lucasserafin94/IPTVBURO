@@ -152,3 +152,19 @@ test('the app QR and the public metadata point to the clean Pages address', () =
     assert.ok(!strings.toLowerCase().includes('server is not live'));
   }
 });
+
+test('the privacy page tells what reaches the service', () => {
+  const privacy = readFileSync(new URL('privacy.html', siteRoot), 'utf8');
+
+  // Both were true before sync and remote set-up existed, and are not any more.
+  assert.ok(!privacy.includes('As listas e credenciais não são enviadas'));
+  assert.ok(!privacy.includes('<p>O serviço não recebe nomes de perfis'));
+  assert.ok(privacy.includes('Sincronização entre aparelhos'));
+  assert.ok(privacy.includes('Lista enviada pelo suporte'));
+  assert.ok(privacy.includes('em 30 dias'));
+
+  // The admin audit keeps server, user name and list name; cancelling never touches it.
+  assert.ok(!privacy.includes('até o envio ser cancelado'));
+  assert.ok(privacy.includes('continuam no registro de suporte depois disso'));
+  assert.ok(privacy.includes('mesmo depois que a lista é entregue ou o envio é cancelado'));
+});

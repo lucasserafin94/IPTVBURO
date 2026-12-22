@@ -9,6 +9,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.text.Normalizer
 import java.time.Duration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -54,10 +55,6 @@ class GitHubReleaseUpdater(
     private val releasesUrl: String = DESKTOP_RELEASES_URL,
     private val currentVersion: String = DESKTOP_VERSION,
     private val updatesDirectory: Path = defaultUpdatesDirectory(),
-    private val installerLauncher: (Path) -> Boolean =
-        if (com.sun.jna.Platform.isMac()) ::openMacDiskImage else ::launchWindowsInstaller,
-    /** Which installers this machine can use: the MSI on Windows, this architecture's DMG on a Mac. */
-    private val installerName: (String) -> Boolean = ::isInstallerForThisMachine,
     /**
      * The failure text, in the language the app is running in.
      *
@@ -66,6 +63,14 @@ class GitHubReleaseUpdater(
      */
     private val text: ScreenStrings =
         DesktopStrings.of(DesktopLanguage.PORTUGUESE_BRAZIL).shareStrings.screens,
+    private val installerLauncher: (Path) -> Boolean =
+        if (com.sun.jna.Platform.isMac()) {
+            ::openMacDiskImage
+        } else {
+            { installer -> launchWindowsInstaller(installer, text.updateKept) }
+        },
+    /** Which installers this machine can use: the MSI on Windows, this architecture's DMG on a Mac. */
+    private val installerName: (String) -> Boolean = ::isInstallerForThisMachine,
 ) {
     suspend fun check(): UpdateCheckResult =
         withContext(Dispatchers.IO) {
@@ -246,9 +251,12 @@ class GitHubReleaseUpdater(
          * away first, which is the only point at which the install can actually succeed, and it is
          * also what makes an automatic relaunch possible — the app cannot start itself after exit.
          */
-        fun launchWindowsInstaller(installer: Path): Boolean =
+        fun launchWindowsInstaller(
+            installer: Path,
+            keptNotice: String,
+        ): Boolean =
             runCatching {
-                val script = writeInstallScript(installer)
+                val script = writeInstallScript(installer, keptNotice)
                 ProcessBuilder(
                     "cmd.exe",
                     "/c",
@@ -262,12 +270,15 @@ class GitHubReleaseUpdater(
                 true
             }.getOrDefault(false)
 
-        fun writeInstallScript(installer: Path): Path =
+        fun writeInstallScript(
+            installer: Path,
+            keptNotice: String,
+        ): Path =
             writeUpdateScript(
                 installer = installer,
                 pid = ProcessHandle.current().pid(),
                 launcher = installedLauncher(),
-                installedProductCode = installedProductCode(),
+                keptNotice = keptNotice,
             )
 
         /**
@@ -307,16 +318,21 @@ class GitHubReleaseUpdater(
  *
  * ## Never leave the machine without the app
  *
- * An earlier version removed the installed product and then installed the new one. When the install
- * failed the removal had already happened, so the app simply vanished — which is exactly what it did
- * on a real machine. The order is now: install first, and only if that fails fall back to removing
- * the old product and installing again. The removal is never the last thing that ran.
+ * The script never uninstalls. It used to, as a fallback when the install failed, and every version
+ * of that fallback ended up deleting somebody's working app: a cancelled, blocked or unreadable
+ * install fails again after the removal. The MSI is a major upgrade that replaces the old product by
+ * itself, so any failure now leaves the installed version alone and reopens it.
+ *
+ * ## No accented path is ever written into the script
+ *
+ * cmd.exe reads this file in the console's OEM code page, so `C:\Users\João` written here named a
+ * folder that does not exist. The installer is addressed as `%~dp0` and the launcher through
+ * `%LOCALAPPDATA%`. The lines end in CRLF: with LF alone cmd.exe can lose its place between labels.
  *
  * The script also keeps itself and the downloaded installer when anything goes wrong, so a failed
  * update can be inspected and re-run by hand instead of disappearing without trace.
  *
- * The wait is bounded. If the app somehow never exits, installing anyway is better than leaving a
- * downloaded update that is never applied and a script that never terminates.
+ * The wait is bounded, and running out of it cancels the update without touching anything.
  */
 /** The installed executable's file name, used by the relaunch fallbacks. */
 internal const val LAUNCHER_EXE = "IPTVBURO.exe"
@@ -325,91 +341,42 @@ internal fun writeUpdateScript(
     installer: Path,
     pid: Long,
     launcher: Path?,
-    installedProductCode: String? = null,
+    /** Said when the update did not apply; `%s` is the exit code. See [DesktopStrings]. */
+    keptNotice: String = "%s",
+    localAppData: Path? = System.getenv("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let(Path::of),
 ): Path {
     val script = installer.resolveSibling("apply-update.cmd")
-    // Resolved after the install, not before it. The path is read while the OLD build is running,
-    // and a fresh install can land the executable somewhere the old one never looked - so the
-    // script re-checks the standard location too rather than trusting a single stale answer.
-    val relaunch =
+    // The script sits beside the installer, and an installer name is always plain ASCII.
+    val installerPath = "%~dp0${installer.fileName}"
+    // The launcher is read while the OLD build is running, and a fresh install can land the
+    // executable somewhere the old one never looked, so the standard locations are checked too.
+    val launchers =
+        listOfNotNull(
+            launcher?.let { path -> launcherInScript(path, localAppData) },
+            """%LOCALAPPDATA%\IPTVBURO\$LAUNCHER_EXE""",
+            """%PROGRAMFILES%\IPTVBURO\$LAUNCHER_EXE""",
+        ).distinct()
+
+    fun relaunch(startedLabel: String) =
         buildString {
             appendLine("rem Give the installer a moment to release the new executable.")
             appendLine("timeout /t 2 /nobreak >nul")
-            launcher?.let { path ->
-                appendLine("if exist \"${path.toAbsolutePath()}\" (")
-                appendLine("  start \"\" \"${path.toAbsolutePath()}\"")
-                appendLine("  goto :started")
+            launchers.forEach { path ->
+                appendLine("if exist \"$path\" (")
+                appendLine("  start \"\" \"$path\"")
+                appendLine("  goto :$startedLabel")
                 appendLine(")")
             }
-            val localApp = """%LOCALAPPDATA%\IPTVBURO\$LAUNCHER_EXE"""
-            val programFiles = """%PROGRAMFILES%\IPTVBURO\$LAUNCHER_EXE"""
-            appendLine("""if exist "$localApp" (""")
-            appendLine("""  start "" "$localApp"""")
-            appendLine("  goto :started")
-            appendLine(")")
-            appendLine("""if exist "$programFiles" (""")
-            appendLine("""  start "" "$programFiles"""")
-            appendLine(")")
-            append(":started")
+            append(":$startedLabel")
         }
-    /**
-     * Proof that an installed app exists, before anything is deleted or called success.
-     *
-     * The update that erased a user's build reported its failure honestly, but the script only ever
-     * consulted the exit code. A rolled-back transaction can also end quietly, and by then the
-     * product is deregistered and the files are gone — so the one question worth asking is whether
-     * the launcher is on disk right now.
-     */
-    val verifyInstalled =
-        buildString {
-            appendLine("rem The install claimed success. Confirm the launcher is really there.")
-            launcher?.let { path ->
-                appendLine("""if exist "${path.toAbsolutePath()}" goto :done""")
-            }
-            // %LOCALAPPDATA% and %PROGRAMFILES% stay as batch variables; only the executable name
-            // is substituted here.
-            appendLine("""if exist "%LOCALAPPDATA%\IPTVBURO\$LAUNCHER_EXE" goto :done""")
-            appendLine("""if exist "%PROGRAMFILES%\IPTVBURO\$LAUNCHER_EXE" goto :done""")
-            appendLine("rem Nothing on disk: the transaction rolled back and took the app with it.")
-            append("goto :removed_and_failed")
-        }
-    // Each MSI is generated with a fresh ProductCode, so installing over the existing one can return
-    // 1638 ("another version is already installed") and do nothing. Removing the old product fixes
-    // that, but only as a fallback: doing it first is what once deleted the app outright. The GUID
-    // comes from the registry and is validated before it reaches the shell.
-    val code = installedProductCode?.takeIf(PRODUCT_CODE::matches)
-    val retryAfterRemoval =
-        if (code == null) {
-            // Nothing to remove, but the install still failed — so this must not fall through to
-            // :done, which would relaunch and delete the script as though the update had worked.
-            // A second, visible attempt gives Windows a chance to say what is wrong.
-            """
-            rem No installed product is registered, so there is nothing to remove.
-            rem The install still failed, so retry it visibly rather than pretending it worked.
-            msiexec.exe /i "${installer.toAbsolutePath()}" /norestart
-            if errorlevel 1 goto :failed
-            """.trimIndent()
-        } else {
-            // Removal is the last resort, and the reinstall after it is retried before giving up.
-            //
-            // This is the step that deleted a customer's app: the uninstall succeeded, the install
-            // that followed did not, and the script then jumped to :failed — which relaunches a
-            // build that no longer exists. One failed attempt is not proof the installer cannot
-            // work; a second attempt without /passive lets Windows surface whatever it is
-            // objecting to instead of failing silently behind a progress bar.
-            """
-            echo Removendo a versao anterior...
-            msiexec.exe /x $code /passive /norestart
-            echo Instalando a nova versao...
-            msiexec.exe /i "${installer.toAbsolutePath()}" /passive /norestart
-            if not errorlevel 1 goto :done
-            rem Second attempt, visible, so a blocked install shows the user why.
-            msiexec.exe /i "${installer.toAbsolutePath()}" /norestart
-            if errorlevel 1 goto :removed_and_failed
-            """.trimIndent()
-        }
-    Files.writeString(
-        script,
+
+    // An exit code is not proof: a rolled-back transaction can end quietly, with the product
+    // deregistered and the files gone. The one question worth asking is whether the launcher is on
+    // disk right now.
+    fun ifInstalledGoTo(label: String) =
+        launchers.joinToString("\n") { path -> "if exist \"$path\" goto :$label" }
+
+    val text =
         """
         @echo off
         rem Wait for IPTV BURO to exit so the installer can replace files that are in use.
@@ -417,12 +384,15 @@ internal fun writeUpdateScript(
           tasklist /fi "PID eq $pid" | find "$pid" >nul || goto :install
           timeout /t 1 /nobreak >nul
         )
-        rem Still running: installing now would fight the open app for its own files, fail, and
-        rem leave the fallback to remove the old product - which is how a user lost the app on
-        rem 23/11/2026. Nothing has been touched yet, so stop here and keep the installer.
+        rem Still running: installing now would fight the open app for its own files and fail.
+        rem Nothing has been touched yet, so stop here and keep the installer.
         echo O IPTV BURO ainda esta aberto. A atualizacao foi cancelada sem alterar nada.
         exit /b 2
+
         :install
+        rem 1619 is Windows Installer's own code for a package that cannot be opened.
+        set "RC=1619"
+        if not exist "$installerPath" goto :failed
         rem A plain install, because this MSI is already a major upgrade: its UpgradeCode is fixed
         rem across builds, its Upgrade table matches every older version, and it runs
         rem RemoveExistingProducts. Windows therefore removes the old product and installs the new
@@ -432,71 +402,83 @@ internal fun writeUpdateScript(
         rem 21/08/2026. REINSTALLMODE means "repair the installed product", but jpackage mints a new
         rem ProductCode for every build, so it addressed a product that was not installed. Windows
         rem tried to reinstall components already owned by the other ProductCode, failed with error
-        rem 1316, and rolled back — deregistering the app. The event log recorded one transaction,
-        rem no removal, and status 1603: nothing in the fallback below ever ran.
+        rem 1316, and rolled back, deregistering the app.
         echo Atualizando o IPTV BURO...
-        msiexec.exe /i "${installer.toAbsolutePath()}" /passive /norestart
-        if not errorlevel 1 goto :verify
-        rem 1638: this exact version is already installed. Removing the old product to "fix" that
-        rem is the wrong move — the conflict is with a product that is already the one wanted, so
-        rem the removal takes away a working app and the retry hits the same refusal. The app on
-        rem disk is already what the update was trying to install, so verify and relaunch.
-        if errorlevel 1638 if not errorlevel 1639 goto :verify
-        $retryAfterRemoval
-        goto :verify
+        msiexec.exe /i "$installerPath" /passive /norestart
+        set "RC=%errorlevel%"
+        rem 0: installed. 1641 and 3010: installed, Windows wants a restart to finish.
+        rem 1638: this exact version is already installed, so the app on disk is the one wanted.
+        for %%c in (0 1638 1641 3010) do if "%RC%"=="%%c" goto :verify
+        goto :failed
 
-        rem An exit code of zero is not proof the app is there. The install that erased the previous
-        rem build reported failure, but a rolled-back transaction can also finish quietly — so the
-        rem launcher is checked on disk before anything is deleted or declared done.
+        rem The launcher is checked on disk before anything is deleted or declared done.
         :verify
-        $verifyInstalled
+        ${ifInstalledGoTo("done")}
+        goto :removed_and_failed
 
         :failed
-        rem The update did not apply. Nothing was removed on this path, so the old build should
-        rem still be installed — but that is an assumption, and assuming it is what hid the last
-        rem failure. Verified rather than trusted: :verify relaunches the app if it is there, and
-        rem says so plainly if it is not.
-        goto :verify
+        rem The update did not apply: cancelled, blocked, or the disk is full. This script removed
+        rem nothing, so the installed version should still be there. Checked rather than assumed.
+        ${ifInstalledGoTo("kept")}
+        goto :removed_and_failed
+
+        :kept
+        ${relaunch("kept_started")}
+        rem In a window of its own, because this one was started minimised.
+        start "IPTV BURO" cmd.exe /c "echo ${keptNotice.forBatchFile().replace("%s", "%RC%")}& pause"
+        exit /b 1
 
         :removed_and_failed
-        rem The worst case: the old product was removed and the new one would not install. There is
-        rem no app to relaunch, so say so plainly and leave the installer where the user can run it.
-        rem Silently exiting here is what made the app appear to simply vanish.
+        rem The worst case: Windows left no app to relaunch, so say so plainly and leave the
+        rem installer where the user can run it. Silently exiting here is what made the app appear
+        rem to simply vanish.
         echo.
         echo =====================================================================
         echo  A atualizacao nao pode ser concluida e a versao anterior foi
         echo  removida pelo Windows.
         echo.
         echo  O instalador foi mantido em:
-        echo  "${installer.toAbsolutePath()}"
+        echo  "$installerPath"
         echo.
         echo  Abra esse arquivo para reinstalar o IPTV BURO.
         echo =====================================================================
         echo.
         rem Opens the folder holding the installer, so the file is one click away rather than a path
         rem the user has to copy out of a console window.
-        explorer.exe /select,"${installer.toAbsolutePath()}"
+        explorer.exe /select,"$installerPath"
         pause
         exit /b 1
 
         :done
-        $relaunch
+        ${relaunch("started")}
         rem Deleted only on the verified path, so a failed update always leaves the installer and
         rem this script behind for a retry by hand.
         del "%~f0"
-        """.trimIndent(),
-    )
+        """
+    Files.writeString(script, text.trim().lines().joinToString("\r\n", postfix = "\r\n", transform = String::trim))
     return script
 }
 
-/** A Windows Installer ProductCode. Anything else is refused rather than passed to the shell. */
-internal val PRODUCT_CODE = Regex("\\{[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}}")
+/** Plain ASCII, for the code page cmd.exe reads in, and nothing the shell would act on. */
+private fun String.forBatchFile(): String =
+    Normalizer.normalize(this, Normalizer.Form.NFD)
+        .replace("\u00DF", "ss")
+        .filter { it.code in 32..126 && it !in "&|<>^\"" }
 
 /**
- * The ProductCode of the currently installed build, read from the per-user uninstall registry.
- *
- * Returns null when nothing is registered, in which case the script simply installs.
+ * [launcher] as the script may name it: through %LOCALAPPDATA% when it lives there, as it is when
+ * plain ASCII, and otherwise null, which leaves the standard locations.
  */
+private fun launcherInScript(
+    launcher: Path,
+    localAppData: Path?,
+): String? {
+    val absolute = launcher.toAbsolutePath()
+    val root = localAppData?.toAbsolutePath()
+    val written = if (root != null && absolute.startsWith(root)) "%LOCALAPPDATA%\\${root.relativize(absolute)}" else "$absolute"
+    return written.takeIf { path -> path.all { it.code < 128 } }
+}
+
 /**
  * The version Windows currently has registered, which is not always the one running.
  *
@@ -525,23 +507,8 @@ internal fun installedVersion(): String? =
         }.getOrNull()
     }
 
-internal fun installedProductCode(): String? =
-    // Verified against a real install: this MSI registers under HKLM even though it installs
-    // per-user into LOCALAPPDATA. HKCU is searched too, since the hive is a packaging detail that
-    // could change and querying both costs nothing.
-    UNINSTALL_KEYS.firstNotNullOfOrNull { key ->
-        runCatching {
-            val process =
-                ProcessBuilder("reg", "query", key, "/s", "/f", "IPTVBURO")
-                    .redirectErrorStream(true)
-                    .start()
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            process.waitFor()
-            // The key name is the ProductCode; the match is anchored on the GUID shape.
-            PRODUCT_CODE.find(output)?.value
-        }.getOrNull()
-    }
-
+// This MSI registers under HKLM even though it installs per-user into LOCALAPPDATA. HKCU is searched
+// too, since the hive is a packaging detail that could change and querying both costs nothing.
 private val UNINSTALL_KEYS =
     listOf(
         "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",

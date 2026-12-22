@@ -22,7 +22,6 @@ import kotlin.test.assertTrue
 class UpdateScriptSafetyTest {
     private fun script(
         launcher: Path? = Path.of("""C:\Users\x\AppData\Local\IPTVBURO\IPTVBURO.exe"""),
-        productCode: String? = "{8F8B1EA8-5D05-3280-ABAB-E9B9F2B63E22}",
     ): String {
         val dir = Files.createTempDirectory("updatescript")
         val installer = dir.resolve("IPTV-BURO-v9.9.9-windows-x64.msi")
@@ -31,7 +30,6 @@ class UpdateScriptSafetyTest {
             installer = installer,
             pid = 1234L,
             launcher = launcher,
-            installedProductCode = productCode,
         ).readText()
     }
 
@@ -81,7 +79,7 @@ class UpdateScriptSafetyTest {
     @Test
     fun `a rollback is reported instead of passing silently`() {
         val text = script()
-        val verifyBlock = text.substringAfter(":verify").substringBefore(":failed")
+        val verifyBlock = text.substringAfter("\n:verify").substringBefore("\n:failed")
         assertTrue(
             verifyBlock.contains("goto :removed_and_failed"),
             "When no launcher is found the user must be told, not left with a silent exit.",
@@ -102,52 +100,10 @@ class UpdateScriptSafetyTest {
     }
 
     @Test
-    fun `nothing is removed before an install has been tried`() {
-        val text = script()
-        val firstInstall = text.indexOf("msiexec.exe /i")
-        val firstRemoval = text.indexOf("msiexec.exe /x")
-        assertTrue(firstInstall > 0, "There must be an install.")
-        assertTrue(
-            firstRemoval < 0 || firstInstall < firstRemoval,
-            "Removing the old product before trying to install is what deletes the app.",
-        )
-    }
-
-    @Test
-    fun `an unregistered product still never removes anything`() {
-        val text = script(productCode = null)
+    fun `nothing is ever removed`() {
         assertFalse(
-            text.contains("msiexec.exe /x"),
-            "With no registered ProductCode there is nothing to remove, and guessing is dangerous.",
-        )
-    }
-
-    @Test
-    fun `a version that is already installed does not trigger a removal`() {
-        // Reported 25/08/2026: the download ran, the removal ran, and nothing was installed.
-        //
-        // 3.4.0 had been installed while a 3.3.0 window stayed open. That window offered an update
-        // to 3.4.0, the installer met an already-registered 3.4.0 with the same ProductCode, and
-        // Windows refused with 1638. Treating that as an ordinary failure sent the script into the
-        // removal branch, which took away a working app to make room for an install that was then
-        // refused for the same reason.
-        //
-        // 1638 means "the thing you are installing is already here", so the right answer is to
-        // verify and relaunch, never to remove.
-        val commands =
-            script()
-                .lines()
-                .filterNot { it.trimStart().startsWith("rem ") }
-        val guard = commands.indexOfFirst { it.contains("errorlevel 1638") }
-        val removal = commands.indexOfFirst { it.contains("msiexec.exe /x") }
-        assertTrue(guard >= 0, "1638 has to be recognised at all")
-        assertTrue(
-            removal < 0 || guard < removal,
-            "the guard has to come before the removal, or the app is gone before it is checked",
-        )
-        assertTrue(
-            commands[guard].contains("goto :verify"),
-            "an already-installed version means verify and relaunch, not remove",
+            script().contains("msiexec.exe /x"),
+            "The MSI replaces the old version by itself; a removal here is what deletes the app.",
         )
     }
 }

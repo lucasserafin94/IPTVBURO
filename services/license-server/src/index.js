@@ -45,6 +45,7 @@ import {
   confirmProvisioning,
   reportProvisioningError,
   clearProvisioning,
+  expireProvisioning,
 } from './provisioning.js';
 import {
   archiveDevice,
@@ -288,6 +289,7 @@ export default {
     context.waitUntil(Promise.all([
       reconcileGooglePlayPurchases(env),
       cleanupAdminSessions(env),
+      expireProvisioning(env),
     ]));
   },
 };

@@ -1,5 +1,7 @@
 package com.lucasserafin94.iptvburo.desktop.update
 
+import com.lucasserafin94.iptvburo.desktop.ui.DesktopStrings
+import com.lucasserafin94.iptvburo.desktop.user.DesktopLanguage
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.deleteRecursively
@@ -44,7 +46,7 @@ class UpdateScriptTest {
     fun `an app that never exits is left alone`() {
         withDirectory { directory ->
             val installer = directory.resolve("IPTVBURO-0.3.0.msi")
-            val body = Files.readString(writeUpdateScript(installer, pid = 4321, launcher = null, installedProductCode = "{12345678-1234-1234-1234-123456789ABC}"))
+            val body = Files.readString(writeUpdateScript(installer, pid = 4321, launcher = null))
 
             val loopEnd = body.indexOf("goto :install")
             val label = body.indexOf(":install", loopEnd + "goto :install".length)
@@ -59,7 +61,7 @@ class UpdateScriptTest {
         withDirectory { directory ->
             val installer = directory.resolve("IPTVBURO-0.3.0.msi")
             val launcher = directory.resolve("IPTV BURO.exe")
-            val script = writeUpdateScript(installer, pid = 1, launcher = launcher)
+            val script = writeUpdateScript(installer, pid = 1, launcher = launcher, localAppData = null)
             val body = Files.readString(script)
 
             val installAt = body.indexOf("msiexec.exe")
@@ -100,108 +102,92 @@ class UpdateScriptTest {
     }
 
     /**
-     * The bug that deleted the app off a real machine: the script removed the installed product and
-     * then installed. When the install failed, the removal had already happened and nothing was
-     * left. Installing first means a failure can never take the existing app with it.
+     * The removal that deleted the app off real machines, more than once: it ran after any failed
+     * install, and the install after it failed for the same reason. The MSI is a major upgrade, so
+     * nothing here has a reason to uninstall.
      */
     @Test
-    fun `installs before it ever removes anything`() {
+    fun `never uninstalls anything`() {
         withDirectory { directory ->
-            val code = "{A49CCA56-12E0-3ACF-81D3-649F5B7460D5}"
-            val body =
-                Files.readString(
-                    writeUpdateScript(
-                        installer = directory.resolve("a.msi"),
-                        pid = 1,
-                        launcher = null,
-                        installedProductCode = code,
-                    ),
-                )
+            val body = Files.readString(writeUpdateScript(directory.resolve("a.msi"), pid = 1, launcher = null))
 
-            val installAt = body.indexOf("msiexec.exe /i")
-            val removeAt = body.indexOf("/x $code")
-            assertTrue(installAt >= 0, "the script must install")
-            assertTrue(removeAt > installAt, "removal must only happen after an install attempt")
+            assertContains(body, "msiexec.exe /i")
+            assertTrue(!body.contains("/x"), "a failed update must never remove the installed version")
         }
     }
 
-    /** The removal is a fallback, so it must sit behind the check for a failed install. */
+    /** When Windows itself left no app behind, the user is told and the installer is kept. */
     @Test
-    fun `removal is guarded by the install having failed`() {
+    fun `a machine left without the app is told so instead of the window vanishing`() {
         withDirectory { directory ->
-            val code = "{A49CCA56-12E0-3ACF-81D3-649F5B7460D5}"
-            val body =
-                Files.readString(
-                    writeUpdateScript(
-                        installer = directory.resolve("a.msi"),
-                        pid = 1,
-                        launcher = null,
-                        installedProductCode = code,
-                    ),
-                )
+            val body = Files.readString(writeUpdateScript(directory.resolve("a.msi"), pid = 1, launcher = null))
 
-            // The jump target is :verify rather than :done since the install stopped trusting its
-            // own exit code, so this looks for the guard itself rather than one spelling of it.
-            val skipAt = Regex("""if not errorlevel 1 goto :\w+""").find(body)?.range?.first ?: -1
-            val removeAt = body.indexOf("/x $code")
-            assertTrue(skipAt in 0..<removeAt, "a successful install must skip the removal")
-        }
-    }
-
-    /**
-     * The case that deleted a customer's app.
-     *
-     * The old product was removed, the install that followed failed, and the script jumped to
-     * :failed — which relaunches a build that no longer exists. The window was started minimised,
-     * so nothing was on screen either: from the outside the app simply vanished.
-     *
-     * After a removal has happened, failure must reach its own label, tell the user plainly, and
-     * leave the installer somewhere they can run it — never the silent path.
-     */
-    @Test
-    fun `a failure after removal reports itself instead of vanishing`() {
-        withDirectory { directory ->
-            val code = "{A49CCA56-12E0-3ACF-81D3-649F5B7460D5}"
-            val body =
-                Files.readString(
-                    writeUpdateScript(
-                        installer = directory.resolve("a.msi"),
-                        pid = 1,
-                        launcher = null,
-                        installedProductCode = code,
-                    ),
-                )
-
-            assertTrue(":removed_and_failed" in body, "the post-removal failure needs its own path")
-            // It must not fall into :failed, whose whole job is relaunching the old build.
-            val removeAt = body.indexOf("/x $code")
-            val recoveryAt = body.indexOf("goto :removed_and_failed")
-            assertTrue(removeAt in 0..<recoveryAt, "the recovery path belongs after the removal")
-            // The user is told where the installer is, and it is not deleted.
-            val label = body.indexOf(":removed_and_failed")
+            val label = body.indexOf("\n:removed_and_failed")
             val deleteAt = body.indexOf("del \"%~f0\"")
             assertTrue(label in 0..<deleteAt, "the recovery path must not reach the delete")
             assertTrue("pause" in body.substring(label), "the message must stay on screen")
         }
     }
 
-    /** One failed install is not proof it cannot work; the retry is visible so Windows can explain. */
+    /** cmd.exe loses its place between labels in a script with bare LF endings. */
     @Test
-    fun `the reinstall after a removal is retried before giving up`() {
+    fun `every line ends in CRLF`() {
         withDirectory { directory ->
-            val installer = directory.resolve("a.msi")
+            val body = Files.readString(writeUpdateScript(directory.resolve("a.msi"), pid = 1, launcher = null))
+
+            assertTrue(Regex("(?<!\r)\n").find(body) == null, "a bare LF reached the batch file")
+            assertTrue("\r\n" in body)
+        }
+    }
+
+    /** The app has closed by then, so the script carries the notice in the app's language. */
+    @Test
+    fun `the notice of a failed update is in the user's language and safe for cmd`() {
+        withDirectory { directory ->
+            for (language in DesktopLanguage.entries) {
+                val notice = DesktopStrings.of(language).shareStrings.screens.updateKept
+                assertContains(notice, "%s")
+                val body =
+                    Files.readString(
+                        writeUpdateScript(directory.resolve("a.msi"), pid = 1, launcher = null, keptNotice = notice),
+                    )
+                assertTrue(body.all { it.code < 128 }, "$language left a non-ASCII character in the script")
+                assertContains(body, "%RC%).")
+            }
+
             val body =
                 Files.readString(
                     writeUpdateScript(
-                        installer = installer,
+                        directory.resolve("a.msi"),
                         pid = 1,
                         launcher = null,
-                        installedProductCode = "{A49CCA56-12E0-3ACF-81D3-649F5B7460D5}",
+                        keptNotice = "A versão foi mantida (código %s). \"& simulated",
+                    ),
+                )
+            assertContains(body, "echo A versao foi mantida (codigo %RC%).  simulated& pause\"")
+        }
+    }
+
+    /** cmd.exe reads the file in the OEM code page, so anything beyond ASCII names another path. */
+    @Test
+    fun `an accented profile name never reaches the script`() {
+        withDirectory { directory ->
+            val local = directory.resolve("João").resolve("AppData").resolve("Local")
+            val install = Files.createDirectories(local.resolve("IPTVBURO"))
+            val updates = Files.createDirectories(install.resolve("updates"))
+            val body =
+                Files.readString(
+                    writeUpdateScript(
+                        installer = updates.resolve("IPTVBURO-9.9.9.msi"),
+                        pid = 1,
+                        launcher = install.resolve("IPTVBURO.exe"),
+                        localAppData = local,
                     ),
                 )
 
-            val attempts = Regex(Regex.escape("""/i "${installer.toAbsolutePath()}"""")).findAll(body).count()
-            assertTrue(attempts >= 3, "expected install, retry and visible retry; found $attempts")
+            assertTrue(body.all { it.code < 128 }, "a non-ASCII character reached the batch file")
+            assertContains(body, "msiexec.exe /i \"%~dp0IPTVBURO-9.9.9.msi\"")
+            assertContains(body, "start \"\" \"%LOCALAPPDATA%\\")
         }
     }
 
@@ -218,44 +204,6 @@ class UpdateScriptTest {
             val deleteAt = body.indexOf("del \"%~f0\"")
             assertTrue(failedAt in 0..<deleteAt, "the failure path must not reach the delete")
             assertTrue(body.indexOf("exit /b 1") in failedAt..deleteAt, "failure must exit early")
-        }
-    }
-
-    /** The GUID reaches a shell command, so anything that is not a ProductCode is refused. */
-    @Test
-    fun `refuses a product code that is not a guid`() {
-        withDirectory { directory ->
-            val body =
-                Files.readString(
-                    writeUpdateScript(
-                        installer = directory.resolve("a.msi"),
-                        pid = 1,
-                        launcher = null,
-                        installedProductCode = "{} & del /q C:\\Windows\\*",
-                    ),
-                )
-
-            assertTrue(!body.contains("del /q"), "injected text must not reach the script")
-            // A refused code is treated exactly like no code at all: nothing is uninstalled.
-            assertTrue(!body.contains("msiexec.exe /x"), "a refused code must not reach a removal")
-            assertContains(body, "No installed product is registered")
-        }
-    }
-
-    @Test
-    fun `installs fresh when no product is registered`() {
-        withDirectory { directory ->
-            val body =
-                Files.readString(
-                    writeUpdateScript(directory.resolve("a.msi"), pid = 1, launcher = null),
-                )
-
-            assertTrue(!body.contains("msiexec.exe /x"), "nothing to remove")
-            assertContains(body, "msiexec.exe /i")
-            // A failed install with nothing registered must still reach :failed rather than
-            // falling through to :done, which relaunches and deletes the script as though the
-            // update had applied.
-            assertContains(body, "goto :failed")
         }
     }
 

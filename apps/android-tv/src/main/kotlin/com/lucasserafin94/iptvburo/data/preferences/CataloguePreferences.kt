@@ -62,6 +62,12 @@ interface WebServiceSettings {
 
     /** Forgets the owner, after the user signed out and the cookies were cleared. */
     suspend fun releaseSession()
+
+    /** Whether the sign-ins left by versions that offered web services were erased (ADR-015). */
+    suspend fun retiredSessionsCleared(): Boolean
+
+    /** Records that they were, and forgets every profile's choice of service with them. */
+    suspend fun markRetiredSessionsCleared()
 }
 
 /** How subtitles are drawn, kept across sessions. */

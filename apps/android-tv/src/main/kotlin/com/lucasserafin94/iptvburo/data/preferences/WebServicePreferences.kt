@@ -3,6 +3,7 @@ package com.lucasserafin94.iptvburo.data.preferences
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -14,6 +15,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.webServiceDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -71,9 +73,20 @@ class WebServicePreferences
             dataStore.edit { preferences -> preferences.remove(SESSION_OWNER) }
         }
 
+        override suspend fun retiredSessionsCleared(): Boolean =
+            stored.first()[RETIRED_SESSIONS_CLEARED] == true
+
+        override suspend fun markRetiredSessionsCleared() {
+            dataStore.edit { preferences ->
+                preferences.clear()
+                preferences[RETIRED_SESSIONS_CLEARED] = true
+            }
+        }
+
         private fun enabledKey(profileId: String) = stringSetPreferencesKey("enabled.$profileId")
 
         private companion object {
             val SESSION_OWNER = stringPreferencesKey("session_owner")
+            val RETIRED_SESSIONS_CLEARED = booleanPreferencesKey("web_sessions_cleared_v1")
         }
     }

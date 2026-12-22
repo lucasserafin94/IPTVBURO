@@ -8,6 +8,11 @@
 
 title = "IPTV BURO gitleaks config"
 
+# A config file replaces the built-in rules. Without this there are no rules at all, and the scan
+# passes whatever it is given.
+[extend]
+useDefault = true
+
 [allowlist]
 description = "Synthetic test fixtures and example placeholders only"
 

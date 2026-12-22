@@ -22,6 +22,7 @@ import {
   claimProvisioning,
   confirmProvisioning,
   clearProvisioning,
+  expireProvisioning,
   PROVISIONING_INTERNALS,
 } from '../src/provisioning.js';
 
@@ -743,5 +744,71 @@ test('um código que o servidor nunca registrou não recebe nada', async () => {
   const stranger = await testIdentity();
   const response = await worker.fetch(post('/v1/provisioning/claim', await signedBody(stranger, DEVICE)), env);
   assert.equal(response.status, 404);
+  env.DB.close();
+});
+
+test('a senha que ninguém buscou em 30 dias é apagada pela rotina do Worker', async () => {
+  const env = createEnv();
+  const day = 24 * 60 * 60 * 1000;
+  const send = async (device, state, daysAgo) => {
+    await saveProvisioning(device, CREDENTIAL, 'dono@exemplo', env);
+    env.DB.prepare('UPDATE device_provisioning SET state = ?2, created_at = ?3 WHERE device_id = ?1')
+      .bind(device, state, new Date(Date.now() - daysAgo * day).toISOString()).run();
+  };
+  const stored = (device) => env.DB.prepare(
+    'SELECT state, payload, payload_nonce, server_label FROM device_provisioning WHERE device_id = ?1',
+  ).bind(device).first();
+
+  await send('AAAA-AAAA-AAAA', 'PENDING', 31);
+  await send('BBBB-BBBB-BBBB', 'FAILED', 31);
+  await send(DEVICE, 'PENDING', 29);
+
+  const tasks = [];
+  await worker.scheduled({}, env, { waitUntil: (task) => tasks.push(task) });
+  await Promise.all(tasks);
+
+  for (const device of ['AAAA-AAAA-AAAA', 'BBBB-BBBB-BBBB']) {
+    const row = stored(device);
+    assert.equal(row.state, 'EXPIRED');
+    assert.equal(row.payload, '');
+    assert.equal(row.payload_nonce, '');
+    assert.equal(row.server_label, CREDENTIAL.server, 'o painel ainda precisa dizer o que reenviar');
+  }
+
+  // O recente continua lá, e o aparelho ainda o recebe inteiro.
+  assert.equal(stored(DEVICE).state, 'PENDING');
+  assert.equal((await claimProvisioning(DEVICE, env)).password, CREDENTIAL.password);
+
+  // Enviar de novo reabre o que tinha expirado.
+  await saveProvisioning('AAAA-AAAA-AAAA', CREDENTIAL, 'dono@exemplo', env);
+  assert.equal((await claimProvisioning('AAAA-AAAA-AAAA', env)).password, CREDENTIAL.password);
+  env.DB.close();
+});
+
+test('depois de expirar, o painel só mostra o que foi mandado de novo', async () => {
+  const env = createEnv();
+  const later = Date.now() + 31 * 24 * 60 * 60 * 1000;
+  const full = {
+    ...CREDENTIAL, listLabel: 'Lista Simulada', metadataKey: 'tmdb-simulada', criticsKey: 'omdb-simulada',
+  };
+  const other = {
+    server: 'http://outro-servidor-simulado.test:8080', username: 'outro-simulado', password: 'senha-simulada',
+  };
+
+  for (const resent of [other, { metadataKey: 'tmdb-nova-simulada' }, full]) {
+    await saveProvisioning(DEVICE, full, 'dono@exemplo', env);
+    assert.equal(await expireProvisioning(env, later), 1);
+    await saveProvisioning(DEVICE, resent, 'dono@exemplo', env);
+
+    const status = await provisioningStatus(DEVICE, env);
+    const received = await claimProvisioning(DEVICE, env);
+    assert.deepEqual(received, resent);
+    assert.equal(status.state, 'PENDING');
+    assert.equal(status.server, received.server ?? null);
+    assert.equal(status.username, received.username ?? null);
+    assert.equal(status.listLabel, received.listLabel ?? null);
+    assert.equal(status.metadataKey, 'metadataKey' in received);
+    assert.equal(status.criticsKey, 'criticsKey' in received);
+  }
   env.DB.close();
 });

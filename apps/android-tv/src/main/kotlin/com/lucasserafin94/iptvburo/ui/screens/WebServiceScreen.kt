@@ -11,7 +11,6 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -49,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.lucasserafin94.iptvburo.R
+import com.lucasserafin94.iptvburo.data.preferences.clearWebSession
 import com.lucasserafin94.iptvburo.domain.model.WebNavigation
 import com.lucasserafin94.iptvburo.domain.model.WebServiceBrand
 import com.lucasserafin94.iptvburo.domain.model.WebServicePolicy
@@ -356,20 +356,6 @@ internal fun leavesWebServiceOnBack(
 private fun String.pageOnly(): String = substringBefore('#').substringBefore('?').trimEnd('/')
 
 private val SIGN_IN_PATHS = listOf("login", "entrar", "signin", "sign-in", "auth")
-
-/**
- * Clears the browser view's cookies and site storage, then runs [then] on the main thread.
- *
- * The whole jar rather than the service's cookies alone: Android offers no per-site removal, and
- * the only other user of the view's cookies is the muted trailer, which keeps none worth having.
- */
-private fun clearWebSession(then: () -> Unit) {
-    WebStorage.getInstance().deleteAllData()
-    CookieManager.getInstance().removeAllCookies {
-        CookieManager.getInstance().flush()
-        then()
-    }
-}
 
 private fun openOutside(
     view: WebView,

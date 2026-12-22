@@ -31,6 +31,7 @@ import com.lucasserafin94.iptvburo.data.preferences.PlaybackSessionStore
 import com.lucasserafin94.iptvburo.data.preferences.BannerSoundSettings
 import com.lucasserafin94.iptvburo.data.preferences.SubtitleSettings
 import com.lucasserafin94.iptvburo.data.preferences.WebServiceSettings
+import com.lucasserafin94.iptvburo.data.preferences.WebSessionCleaner
 import com.lucasserafin94.iptvburo.domain.model.WebServiceCapability
 import com.lucasserafin94.iptvburo.domain.model.WebServicePolicy
 import com.lucasserafin94.iptvburo.domain.model.WebServices
@@ -158,6 +159,7 @@ class MainViewModel @Inject constructor(
     private val subtitlePreferences: SubtitleSettings,
     private val bannerSoundPreferences: BannerSoundSettings,
     private val webServiceSettings: WebServiceSettings,
+    private val webSessionCleaner: WebSessionCleaner,
     private val logger: AppLogger,
     @param:IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : ViewModel() {
@@ -281,6 +283,7 @@ class MainViewModel @Inject constructor(
         observeCatalogueGuard()
         observeSubtitles()
         observeWebServices()
+        clearRetiredWebSessions()
         observeBannerSound()
         // Device-wide, like the notification hour below and unlike the bell: the cache is a
         // property of this machine's storage, not of whoever happens to be signed in.
@@ -390,6 +393,23 @@ class MainViewModel @Inject constructor(
                         mutableState.update { it.copy(enabledWebServiceIds = ids) }
                     }
             }
+        }
+    }
+
+    /**
+     * Erases, once, the sign-ins saved by versions that still offered web services.
+     *
+     * Nothing on screen leads to them any more (ADR-015), so nobody could sign out by hand. A
+     * device where it fails tries again at the next start.
+     */
+    private fun clearRetiredWebSessions() {
+        viewModelScope.launch {
+            runCatching {
+                if (!webServiceSettings.retiredSessionsCleared()) {
+                    webSessionCleaner.clear()
+                    webServiceSettings.markRetiredSessionsCleared()
+                }
+            }.onFailure { error -> logger.error(TAG, "Could not erase the retired web sign-ins", error) }
         }
     }
 

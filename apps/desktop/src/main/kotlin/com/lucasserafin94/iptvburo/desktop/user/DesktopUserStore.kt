@@ -847,6 +847,11 @@ class DesktopUserStore(
 
     private fun webServicesKey(profileId: String): String = "web-services.$profileId"
 
+    /** Whether the sign-ins left by versions that offered web services were erased (ADR-015). */
+    fun webSessionsCleared(): Boolean = preferences.getBoolean("web_sessions_cleared_v1", false)
+
+    fun markWebSessionsCleared() = preferences.putBoolean("web_sessions_cleared_v1", true)
+
     /**
      * Whether this profile answered the 18+ question for a service whose terms are for adults.
      *

@@ -23,7 +23,7 @@
   </header>
 
   <main class="legal-main" id="conteudo">
-    <p class="legal-meta">Atualizada em 29 de agosto de 2026</p>
+    <p class="legal-meta">Atualizada em 22 de dezembro de 2026</p>
     <h1>Política de privacidade</h1>
     <p class="legal-lead">Esta política explica quais dados o IPTV BURO usa, onde eles ficam e como são protegidos nos aplicativos para Android, Android TV, Samsung TV e Windows e no serviço de ativação.</p>
 
@@ -34,14 +34,14 @@
 
     <section class="legal-section">
       <h2>2. Dados que ficam no aparelho</h2>
-      <p>Os seguintes dados são usados para oferecer as funções do aplicativo e permanecem no aparelho:</p>
+      <p>Os seguintes dados são usados para oferecer as funções do aplicativo e permanecem no aparelho, com as exceções descritas na seção 3:</p>
       <ul>
         <li>endereços das fontes adicionadas, nomes de usuário, senhas, MAC de portal e a chave opcional do TMDB;</li>
         <li>perfis, foto de perfil escolhida, preferências, favoritos, histórico e progresso de reprodução;</li>
         <li>catálogo em cache, metadados de downloads e arquivos de mídia baixados pelo próprio usuário.</li>
       </ul>
       <p>No Android, os segredos das fontes e as chaves opcionais de metadados são cifrados com uma chave protegida pelo Android Keystore. O backup do aplicativo está desativado. Na Samsung TV, credenciais e chaves opcionais usam o armazenamento seguro disponível no Tizen; downloads só são oferecidos quando há armazenamento USB removível compatível. O aplicativo não inclui listas, contas ou chaves de terceiros.</p>
-      <p class="legal-note">As listas e credenciais não são enviadas ao servidor do IPTV BURO. Para carregar ou reproduzir uma fonte, o aplicativo se conecta diretamente ao provedor escolhido pelo usuário.</p>
+      <p class="legal-note">As listas e credenciais digitadas no aplicativo não são enviadas ao servidor do IPTV BURO. Para carregar ou reproduzir uma fonte, o aplicativo se conecta diretamente ao provedor escolhido pelo usuário.</p>
     </section>
 
     <section class="legal-section">
@@ -53,7 +53,13 @@
         <li>identificadores da transação, produto, valor, moeda e situação do pagamento;</li>
         <li>no Google Play, um identificador de conta ofuscado e o token de compra, armazenado cifrado, para verificar, reconhecer e reconciliar a compra com a Google.</li>
       </ul>
-      <p>O serviço não recebe nomes de perfis, listas IPTV, credenciais de fontes, histórico de reprodução ou arquivos de mídia.</p>
+      <p>O serviço também recebe outros dados nestes casos:</p>
+      <ul>
+        <li><strong>Sincronização entre aparelhos (opcional):</strong> quando o usuário a ativa, o serviço recebe os favoritos: título, ano, tipo e nome do perfil de cada um. Eles são guardados cifrados e repassados aos aparelhos do mesmo grupo, até 10. A cifragem protege o armazenamento, mas o serviço consegue ler esses dados para repassá-los.</li>
+        <li><strong>Lista enviada pelo suporte:</strong> quando o cliente pede que a lista seja configurada à distância, o serviço guarda o endereço do servidor, o nome de usuário e, se informados, o nome da lista e as chaves do TMDB e do OMDb. A senha e as chaves ficam cifradas e são apagadas quando o aparelho confirma o recebimento. O endereço do servidor, o nome de usuário e o nome da lista continuam no registro de suporte depois disso, como explica a seção 7.</li>
+        <li><strong>Chave digitada pelo celular na Samsung TV:</strong> a chave do TMDB ou do OMDb passa pelo serviço cifrada, pode ser buscada por no máximo cinco minutos e é apagada quando a TV a recebe.</li>
+      </ul>
+      <p>Fora desses casos, o serviço não recebe nomes de perfis, listas IPTV ou credenciais de fontes. Ele nunca recebe histórico de reprodução ou arquivos de mídia.</p>
     </section>
 
     <section class="legal-section">
@@ -86,6 +92,7 @@
     <section class="legal-section">
       <h2>7. Conservação e exclusão</h2>
       <p>Dados locais podem ser removidos apagando perfis e fontes dentro do aplicativo, removendo downloads, limpando os dados do aplicativo nas configurações do sistema ou desinstalando o aplicativo.</p>
+      <p>Os favoritos sincronizados são apagados do serviço quando o último aparelho sai do grupo. Se o aparelho não buscar uma lista enviada pelo suporte em 30 dias, a senha e as chaves são apagadas. O endereço do servidor, o nome de usuário e o nome da lista ficam no registro de suporte, sem exclusão automática, mesmo depois que a lista é entregue ou o envio é cancelado. A exclusão desses dados pode ser pedida pelo contato da seção 10.</p>
       <p>Os registros históricos de licença e transação não têm exclusão automática, pois são necessários para reconhecer a ativação, impedir repetição do teste, tratar reembolsos e contestações e manter uma trilha de auditoria. Solicitações relativas a esses registros serão avaliadas conforme a lei aplicável, sem comprometer obrigações fiscais, antifraude ou de defesa de direitos.</p>
     </section>
 

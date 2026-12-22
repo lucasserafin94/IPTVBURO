@@ -741,6 +741,7 @@ data class DesktopStrings(
                             playerStartFailed = "El motor de vídeo de Windows no pudo iniciarse.",
                             playerStalled = "El servidor respondió, pero este vídeo no se inició. Inténtalo de nuevo o elige otro título.",
                             updateCheckFailed = "No se pudo comprobar si hay actualizaciones ahora.",
+                            updateKept = "La actualización no se instaló (código %s). Se mantuvo la versión que ya estaba en el ordenador.",
                             demoMovieNotice = "Título de ejemplo. Esta disponibilidad es ficticia.",
                             demoSeriesNotice = "Serie de ejemplo. Esta disponibilidad es ficticia.",
                         ),
@@ -1533,6 +1534,7 @@ data class DesktopStrings(
                             playerStartFailed = "O motor de vídeo do Windows não pôde ser iniciado.",
                             playerStalled = "O servidor respondeu, mas este vídeo não iniciou. Tente novamente ou escolha outro título.",
                             updateCheckFailed = "Não foi possível verificar atualizações agora.",
+                            updateKept = "A atualização não foi instalada (código %s). A versão que já estava no computador foi mantida.",
                             demoMovieNotice = "Título de exemplo. Esta disponibilidade é fictícia.",
                             demoSeriesNotice = "Série de exemplo. Esta disponibilidade é fictícia.",
                         ),
@@ -2325,6 +2327,7 @@ data class DesktopStrings(
                             playerStartFailed = "The Windows video engine could not start.",
                             playerStalled = "The server answered, but this video did not start. Try again or choose another title.",
                             updateCheckFailed = "Could not check for updates right now.",
+                            updateKept = "The update was not installed (code %s). The version already on this computer was kept.",
                             demoMovieNotice = "Example title. This availability is fictional.",
                             demoSeriesNotice = "Example series. This availability is fictional.",
                         ),
@@ -3116,6 +3119,7 @@ data class DesktopStrings(
                             playerStartFailed = "Die Windows-Video-Engine konnte nicht gestartet werden.",
                             playerStalled = "Der Server hat geantwortet, aber dieses Video startete nicht. Versuchen Sie es erneut oder wählen Sie einen anderen Titel.",
                             updateCheckFailed = "Es konnte gerade nicht nach Updates gesucht werden.",
+                            updateKept = "Das Update wurde nicht installiert (Code %s). Die vorhandene Version wurde beibehalten.",
                             demoMovieNotice = "Beispieltitel. Diese Verfügbarkeit ist fiktiv.",
                             demoSeriesNotice = "Beispielserie. Diese Verfügbarkeit ist fiktiv.",
                         ),
@@ -3912,6 +3916,7 @@ data class DesktopStrings(
                             playerStartFailed = "Il motore video di Windows non è riuscito ad avviarsi.",
                             playerStalled = "Il server ha risposto, ma questo video non è partito. Riprova o scegli un altro titolo.",
                             updateCheckFailed = "Impossibile controllare gli aggiornamenti in questo momento.",
+                            updateKept = "L'aggiornamento non è stato installato (codice %s). La versione già presente sul computer è stata mantenuta.",
                             demoMovieNotice = "Titolo di esempio. Questa disponibilità è fittizia.",
                             demoSeriesNotice = "Serie di esempio. Questa disponibilità è fittizia.",
                         ),
@@ -5169,6 +5174,8 @@ data class ScreenStrings(
     val playerStalled: String,
     // Checking for a new version.
     val updateCheckFailed: String,
+    /** Shown by the update script after the app has closed. `%s` is the Windows Installer code. */
+    val updateKept: String,
     /** The demo catalogue's own disclaimer, which must never read as a real listing. */
     val demoMovieNotice: String,
     val demoSeriesNotice: String,

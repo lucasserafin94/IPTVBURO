@@ -215,3 +215,11 @@ test('cada campo lido pelo painel existe no formulário', () => {
     );
   }
 });
+
+test('the panel says when a sent list expired, and which versions never fetch one', () => {
+  const page = adminPage();
+
+  assert.ok(page.includes("if (state === 'EXPIRED') return '<span class=\"tag over\">EXPIROU, envie de novo</span>'"));
+  assert.ok(page.includes('senha apagada depois de 30 dias sem o aparelho buscar'));
+  assert.ok(page.includes('As versões do aplicativo depois da 4.5.0 não recebem listas enviadas por aqui.'));
+});

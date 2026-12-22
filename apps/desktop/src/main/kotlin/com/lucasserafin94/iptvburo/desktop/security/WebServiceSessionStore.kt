@@ -76,13 +76,13 @@ class WebServiceSessionStore(
         }
     }
 
-    /** Forgets the sign-in: the user signed out, or the service was turned off. */
+    /** Forgets the sign-in: the user signed out, or the service was turned off. False if it is still there. */
     fun clear(
         profileId: String,
         brand: WebServiceBrand,
-    ) {
-        val file = fileFor(profileId, brand) ?: return
-        runCatching { Files.deleteIfExists(file) }
+    ): Boolean {
+        val file = fileFor(profileId, brand) ?: return true
+        return runCatching { Files.deleteIfExists(file) }.isSuccess
     }
 
     private fun fileFor(

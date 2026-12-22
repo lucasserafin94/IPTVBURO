@@ -680,17 +680,40 @@ class DesktopAppState(
      * Only that profile's own folders for that service, which this app created. A page still open
      * can hold its files for a moment, so the deletion itself runs in the background and, failing
      * that, at the next start (see [WebProfileFolders]).
+     *
+     * False when something of the sign-in could still be used.
      */
     private fun forgetWebServiceSession(
         profileId: String,
         brand: WebServiceBrand,
-    ) {
-        WebServiceSessionStore().clear(profileId, brand)
-        listOf(WebView2Page.dataFolderFor(profileId, brand.id), webServiceProfileDirectory(profileId, brand.id))
-            .forEach { folder ->
-                WebProfileFolders.forget(folder)
-                WebProfileFolders.deleteForgottenSoon(folder.parent)
-            }
+    ): Boolean {
+        val folders = listOf(WebView2Page.dataFolderFor(profileId, brand.id), webServiceProfileDirectory(profileId, brand.id))
+        val cleared = WebServiceSessionStore().clear(profileId, brand)
+        folders.forEach { folder ->
+            WebProfileFolders.forget(folder)
+            WebProfileFolders.deleteForgottenSoon(folder.parent)
+        }
+        return cleared && folders.none { folder -> Files.isDirectory(WebProfileFolders.current(folder)) }
+    }
+
+    /**
+     * Erases, once, the sign-ins saved by versions that still offered web services.
+     *
+     * Nothing on screen leads to them any more (ADR-015), so nobody could sign out by hand. Tried
+     * again at the next start until every one is gone.
+     */
+    private fun clearRetiredWebSessions() {
+        if (userStore.webSessionsCleared()) return
+        val cleared =
+            profiles.flatMap { profile -> WebServices.all.map { brand -> profile.id to brand } }
+                .map { (profileId, brand) ->
+                    if (brand.id in userStore.webServiceIds(profileId)) {
+                        userStore.setWebServiceEnabled(profileId, brand.id, false)
+                    }
+                    forgetWebServiceSession(profileId, brand)
+                }.all { it }
+        webServiceIds = userStore.webServiceIds(activeProfileId.orEmpty())
+        if (cleared) userStore.markWebSessionsCleared()
     }
 
     /**
@@ -8647,6 +8670,8 @@ class DesktopAppState(
         // this init block is not the end of construction — properties declared below it are not
         // set yet.
         if (sync.isMember) startSyncLoop(firstDelayMillis = SYNC_START_DELAY_MILLIS)
+        // A failure here must never stop the app from opening.
+        runCatching { clearRetiredWebSessions() }
         // The service pages report a sign-in here, which is what puts a service's tile on Home.
         com.lucasserafin94.iptvburo.desktop.playback.WebServiceSignIns.listener = ::recordWebServiceSignIn
     }
