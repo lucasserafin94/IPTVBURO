@@ -10,8 +10,8 @@ import com.lucasserafin94.iptvburo.domain.model.FamilyContentPolicy
 import com.lucasserafin94.iptvburo.domain.model.LibraryCandidate
 import com.lucasserafin94.iptvburo.domain.model.PlaceholderArtwork
 import com.lucasserafin94.iptvburo.domain.model.MatchKind
+import com.lucasserafin94.iptvburo.domain.model.ShelfTitles
 import com.lucasserafin94.iptvburo.domain.model.normalisedForMatching
-import com.lucasserafin94.iptvburo.domain.model.shelfDeduplicationKey
 import com.lucasserafin94.iptvburo.xtream.XtreamAccount
 import com.lucasserafin94.iptvburo.xtream.XtreamCatalogItem
 import com.lucasserafin94.iptvburo.xtream.XtreamCategory
@@ -370,14 +370,14 @@ class SessionXtreamRepository(
          */
         val seenIdentities = HashSet<ContentIdentity>()
         /**
-         * Shelf keys already listed, when duplicate copies are being collapsed.
+         * Films already listed, when duplicate copies are being collapsed.
          *
          * Separate from [seenIdentities], which is keyed on kind/title/year for the favourites
-         * screen. This one uses the shelf key, which also strips the channel prefixes, bracketed
+         * screen. This one also strips the channel prefixes, bracketed
          * language tags and quality words a provider uses to distinguish its copies — the decorations
          * that made four cards out of one film.
          */
-        val seenShelfKeys = if (collapseDuplicates) HashSet<String>() else null
+        val shelfTitles = if (collapseDuplicates) ShelfTitles() else null
         val categoryNames = synchronized(lock) { categories[contentType].orEmpty().associate { it.providerId to it.name } }
 
         repeat(catalogItems.size) { index ->
@@ -444,7 +444,7 @@ class SessionXtreamRepository(
                 //
                 // Read from the name column rather than from a built item: this runs for every row
                 // of a 41,698-item catalogue, and `itemAt` allocates.
-                if (seenShelfKeys != null && !seenShelfKeys.add(catalogItems.nameAt(index).shelfDeduplicationKey())) {
+                if (shelfTitles != null && !shelfTitles.add(catalogItems.nameAt(index), catalogItems.yearAt(index))) {
                     return@repeat
                 }
 
@@ -658,6 +658,7 @@ class SessionXtreamRepository(
 
         // Best first within the year: a provider's newest entries arrive unordered, and rating is
         // the only signal available for what is worth surfacing.
+        val shelfTitles = ShelfTitles()
         val ranked =
             matches
                 .sortedByDescending { item -> item.rating ?: 0.0 }
@@ -666,7 +667,7 @@ class SessionXtreamRepository(
                 // pipe-separated tag, a bracketed language marker or a trailing single letter —
                 // none of which the conservative matcher removes, and all of which are the same
                 // film.
-                .distinctBy { item -> item.name.shelfDeduplicationKey() }
+                .filter { item -> shelfTitles.add(item.name, item.year) }
 
         if (rotation == 0 || ranked.size <= limit) return ranked.take(limit)
 

@@ -155,8 +155,8 @@ import com.lucasserafin94.iptvburo.domain.model.UserStreamingPreference
 import com.lucasserafin94.iptvburo.domain.model.ViewerAffinity
 import com.lucasserafin94.iptvburo.domain.model.asExternalCandidate
 import com.lucasserafin94.iptvburo.domain.model.asLibraryCandidate
+import com.lucasserafin94.iptvburo.domain.model.ShelfTitles
 import com.lucasserafin94.iptvburo.domain.model.normalisedForMatching
-import com.lucasserafin94.iptvburo.domain.model.shelfDeduplicationKey
 import com.lucasserafin94.iptvburo.metadata.CriticScores
 import com.lucasserafin94.iptvburo.metadata.CriticScoresClient
 import com.lucasserafin94.iptvburo.metadata.TMDB_NAMESPACE
@@ -6435,7 +6435,8 @@ class DesktopAppState(
             SeasonalCollections.primaryCollectionFor(
                 kotlinx.datetime.LocalDate(date.year, date.monthValue, date.dayOfMonth),
             ) ?: return null
-        val found = LinkedHashMap<String, XtreamCatalogItem>()
+        val found = ArrayList<XtreamCatalogItem>()
+        val shelfTitles = ShelfTitles()
         for (term in collection.searchTerms) {
             for (type in listOf(XtreamContentType.MOVIE, XtreamContentType.SERIES)) {
                 xtreamRepository
@@ -6452,14 +6453,14 @@ class DesktopAppState(
                     // Keyed so the same film shipped as "HD" and "4K" does not take two slots on a
                     // shelf that only has room for a handful — and likewise for the channel
                     // prefixes and language tags that the weaker key used to let through.
-                    .forEach { item -> found.putIfAbsent(item.name.shelfDeduplicationKey(), item) }
+                    .forEach { item -> if (shelfTitles.add(item.name, item.year)) found += item }
             }
             if (found.size >= SEASONAL_SHELF_SIZE) break
         }
         if (found.isEmpty()) return null
         return DailySeasonalShelf(
             collection = collection,
-            items = found.values.take(SEASONAL_SHELF_SIZE),
+            items = found.take(SEASONAL_SHELF_SIZE),
         )
     }
 
@@ -6496,7 +6497,8 @@ class DesktopAppState(
         // The same key the releases shelf uses. `editorialCatalogKey` did a weaker version of this
         // job — no accents, no pipes, no trailing single-letter tags — so the daily shelves carried
         // the same duplicate pairs that were reported on Lançamentos, just less visibly.
-        return candidates.distinctBy { it.name.shelfDeduplicationKey() }.take(pageSize)
+        val shelfTitles = ShelfTitles()
+        return candidates.filter { shelfTitles.add(it.name, it.year) }.take(pageSize)
     }
 
     suspend fun importLocalPlaylist(path: Path) {

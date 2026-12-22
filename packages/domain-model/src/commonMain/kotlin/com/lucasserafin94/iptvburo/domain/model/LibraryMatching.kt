@@ -142,8 +142,11 @@ object LibraryMatchingPolicy {
             return reject(local, external, MatchReason.NO_SIGNAL)
         }
 
-        // Playlists often leave the year field empty and write it into the name instead.
-        val localYear = local.year ?: local.title.yearInTitle()
+        // Playlists often leave the year field empty and write it into the name instead. A number
+        // the discovery title carries too is part of the name — "Blade Runner 2049" — and says
+        // nothing about when the film came out.
+        val yearsInExternalName = external.title.yearsInTitle() + external.originalTitle.orEmpty().yearsInTitle()
+        val localYear = local.year ?: local.title.yearInTitle()?.takeUnless { it in yearsInExternalName }
 
         // Two different years for the same name is the remake case. Rejected outright rather than
         // demoted: a title that is confidently the wrong film is worse than no answer.
@@ -154,7 +157,12 @@ object LibraryMatchingPolicy {
         val reasons = mutableListOf<MatchReason>()
         if (localYear != null && localYear == external.year) {
             reasons += MatchReason.TITLE_AND_YEAR
-        } else if (localYear == null && external.year != null) {
+        } else if (
+            localYear == null &&
+            external.year != null &&
+            // "Mulher-Maravilha" does not answer for "Mulher-Maravilha 1984".
+            local.title.yearsInTitle().containsAll(external.title.yearsInTitle())
+        ) {
             // The playlist states no year at all. Requiring one would hide most of a real catalogue
             // — Xtream lists frequently carry none — while the risk it guards against is a remake,
             // and a remake would have to *also* be the only copy the user owns for this to mislead.
@@ -276,15 +284,20 @@ object LibraryMatchingPolicy {
  * formats, resolutions and language markers, never part of a title.
  */
 fun String.normalisedForMatching(): String {
-    var working = lowercase()
-
     // A trailing or embedded year in the name, e.g. "Duna (2021)". Removed from the comparison and
     // read separately by [yearInTitle] — a year is a fact about the title, not part of its name.
-    working = working.replace(YEAR_IN_TITLE, " ")
+    //
+    // Unless nothing else is left: "1917" and "2012" are films, and both would be the empty string.
+    return replace(YEAR_IN_TITLE, " ").withoutDecoration()
+        .ifEmpty { replace(BRACKETED_YEAR, " ").withoutDecoration() }
+        .ifEmpty { withoutDecoration() }
+}
 
+/** The letters and digits of a title, unaccented, once the quality and language words are gone. */
+private fun String.withoutDecoration(): String {
     // Quality, source and language decoration. Bounded by non-letters so a real word is never eaten:
     // "4kids" keeps its "4k", and a film actually called "Dublado" would keep it too.
-    working = working.replace(DECORATION, " ")
+    val working = lowercase().replace(DECORATION, " ")
 
     return working
         .replace('á', 'a').replace('à', 'a').replace('ã', 'a').replace('â', 'a')
@@ -298,6 +311,12 @@ fun String.normalisedForMatching(): String {
 
 /** A four-digit year in brackets or standing alone, as playlists write it. */
 private val YEAR_IN_TITLE = Regex("""[\[(]?\b(19|20)\d{2}\b[\])]?""")
+
+/** A year in brackets: always when the title came out, never part of its name. */
+private val BRACKETED_YEAR = Regex("""[\[(]\s*((?:19|20)\d{2})\s*[\])]""")
+
+/** `Duna - 2021`, the other way a list writes the release year without room for doubt. */
+private val DASHED_YEAR = Regex("""\s[-–—]\s*((?:19|20)\d{2})\s*$""")
 
 /**
  * Words a playlist adds that say nothing about which film it is.
@@ -314,9 +333,32 @@ private val DECORATION =
         RegexOption.IGNORE_CASE,
     )
 
-/** The year written inside a title, when the year field is empty. */
+/**
+ * The year written inside a title, when the year field is empty.
+ *
+ * A bracketed one first, then the last: "1917 (2019)" is a film from 2019.
+ */
 internal fun String.yearInTitle(): Int? =
-    YEAR_IN_TITLE.find(this)?.value?.filter(Char::isDigit)?.toIntOrNull()
+    BRACKETED_YEAR.findAll(this).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+        ?: yearsInTitle().lastOrNull()
+
+/** Every number in a title that could be a year, in the order written. */
+private fun String.yearsInTitle(): List<Int> =
+    YEAR_IN_TITLE.findAll(this).mapNotNull { match -> match.value.filter(Char::isDigit).toIntOrNull() }.toList()
+
+/**
+ * The release year of a copy, for keeping remakes apart on a shelf; null when it is not known.
+ *
+ * The field first, then a year the name states without room for doubt. A bare number at the end is
+ * not read as one: "Mulher-Maravilha 1984" came out in 2020.
+ */
+fun String.shelfYear(year: Int?): Int? =
+    year?.takeIf { it in PLAUSIBLE_YEARS }
+        ?: BRACKETED_YEAR.findAll(this).lastOrNull()?.groupValues?.get(1)?.toIntOrNull()
+        ?: DASHED_YEAR.find(this)?.groupValues?.get(1)?.toIntOrNull()
+
+/** Providers fill an unknown year with 0 or 1; those say nothing. */
+private val PLAUSIBLE_YEARS = 1880..2100
 
 /**
  * A key for collapsing a provider's several copies of one film into a single shelf entry.
@@ -337,11 +379,15 @@ internal fun String.yearInTitle(): Int? =
  * - short bracketed tags — `[L]`, `[D]`, `(DUB)` — while leaving longer ones, so
  *   `Duna (Parte Dois)` keeps its subtitle
  * - a trailing one- or two-letter word — `Kyle Larson e o Double L`
+ * - the release year, when it is bracketed, set off by a dash, or the same as [year]
  *
  * Numbers are never touched: `Enola Holmes 2` and `Enola Holmes 3` are different films, and a rule
- * that confused them would be far worse than a duplicate.
+ * that confused them would be far worse than a duplicate. That goes for `Rocky II` and for
+ * `Blade Runner 2049` just the same.
+ *
+ * Two films of one name and different years share this key. [ShelfTitles] keeps them apart.
  */
-fun String.shelfDeduplicationKey(): String {
+fun String.shelfDeduplicationKey(year: Int? = null): String {
     var working = this
 
     // Pipes, longest side wins. A provider writes both "NETFLIX | Enola Holmes 3" and
@@ -378,7 +424,50 @@ fun String.shelfDeduplicationKey(): String {
     // quality marks, so "Canal HD L" loses both rather than stopping at the language.
     working = working.replace(TRAILING_SHORT_WORD, " ")
 
-    return working.normalisedForMatching()
+    // Only the year the film came out in. Any other number is part of the name, and dropping it
+    // made one card of "Blade Runner" and "Blade Runner 2049".
+    var undated = working.replace(BRACKETED_YEAR, " ").replace(DASHED_YEAR, " ")
+    // Looked for before a pattern is compiled: this runs for every row of a catalogue.
+    if (year != null && year.toString() in undated) undated = undated.replace(Regex("""\b$year\b"""), " ")
+    return undated.withoutDecoration()
+        .ifEmpty { working.withoutDecoration() }
+        .ifEmpty { withoutDecoration() }
+}
+
+/**
+ * Which titles a shelf already shows.
+ *
+ * The key alone cannot say it: "Duna (1984)" and "Duna (2021)" are two films, while a "Duna" that
+ * states no year is a copy of whichever is there. So copies are told apart by year once the key
+ * agrees, and an undated one joins the first of its name.
+ */
+class ShelfTitles {
+    private val firstYears = HashMap<String, Int?>()
+    private val shown = HashSet<String>()
+
+    /** True when no copy of this title was added before; false for one more copy of it. */
+    fun add(
+        title: String,
+        year: Int? = null,
+    ): Boolean {
+        val key = title.shelfDeduplicationKey(year)
+        // Nothing to compare by. Showing it twice is better than losing it.
+        if (key.isEmpty()) return true
+        return shown.add(identityOf(key, title.shelfYear(year)))
+    }
+
+    /** What every copy of one film shares. The first year seen for [key] is [key] itself. */
+    internal fun identityOf(
+        key: String,
+        year: Int?,
+    ): String {
+        val first = firstYears[key]
+        if (first == null) {
+            firstYears[key] = year
+            return key
+        }
+        return if (year == null || year == first) key else "$key $year"
+    }
 }
 
 /**
@@ -388,10 +477,17 @@ fun String.shelfDeduplicationKey(): String {
  * `[L1]` and `[L2]` are the same film with different audio. `Duna (Parte Dois)` is well past this
  * length and keeps its subtitle.
  */
-private val SHORT_BRACKETED_TAG = Regex("""[\[(][A-Za-z0-9]{1,4}[\])]""")
+private val SHORT_BRACKETED_TAG =
+    Regex("""[\[(](?!(?:\d{1,2}|i{2,3}|iv|vi{0,3}|ix|xi{0,2})[\])])[A-Za-z0-9]{1,4}[\])]""", RegexOption.IGNORE_CASE)
 
-/** A one- or two-letter word at the end, after the real title. */
-private val TRAILING_SHORT_WORD = Regex("""\s+[A-Za-z]{1,2}\s*$""")
+/**
+ * A one- or two-letter word at the end, after the real title.
+ *
+ * Never a Roman numeral: "Rocky II", "Rocky IV" and "Rocky V" are three films, and stripping it left
+ * one card for all of them.
+ */
+private val TRAILING_SHORT_WORD =
+    Regex("""\s+(?!(?:ii|iv|v|vi|ix|x|xi|xv|xx)\s*$)[A-Za-z]{1,2}\s*$""", RegexOption.IGNORE_CASE)
 
 /**
  * A resolution or quality word at the end of a channel name.

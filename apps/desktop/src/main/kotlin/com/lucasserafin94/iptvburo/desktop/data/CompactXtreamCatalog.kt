@@ -157,6 +157,12 @@ internal class CompactXtreamCatalog(
         return names[index]
     }
 
+    /** The year alone, for the same reason as [nameAt]; null when it is not known. */
+    fun yearAt(index: Int): Int? {
+        require(index in 0 until size)
+        return years[index].takeIf { hasYear[index] }
+    }
+
     /**
      * The provider's own id for the row, without building the row.
      *

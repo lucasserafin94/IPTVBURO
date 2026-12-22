@@ -58,7 +58,8 @@ object MergedSources {
         /**
          * Every source that carries each title, best first.
          *
-         * Keyed by the same identity the merge matched on. This is what lets a stream that fails
+         * Keyed by the same identity the merge matched on, which for the second film of a name is
+         * its key followed by the year. This is what lets a stream that fails
          * fall back to another subscription's copy instead of showing an error — which is half the
          * value of owning a second list, and the viewer should never have to know it happened.
          */
@@ -76,9 +77,12 @@ object MergedSources {
      *
      * @param key the identity two copies of the same title share. Callers pass the same normaliser
      *   the shelves already use, so "Duna 4K [DUB]" and "Duna" are recognised as one film.
+     * @param year when the title came out, or null when it is not known. Two known years that
+     *   differ are two films whatever their key says; see [ShelfTitles].
      */
     fun <T> merge(
         contributions: List<Contribution<T>>,
+        year: (T) -> Int? = { null },
         key: (T) -> String,
     ): Merged<T> {
         val (worked, failed) = contributions.partition { it.failure == null }
@@ -91,6 +95,7 @@ object MergedSources {
             )
 
         val seen = mutableSetOf<String>()
+        val titles = ShelfTitles()
         val items = mutableListOf<T>()
         val contributed = mutableMapOf<String, Int>()
         // Insertion-ordered, so the first source to offer a title is the first tried when its
@@ -100,15 +105,16 @@ object MergedSources {
         ordered.forEach { source ->
             var added = 0
             source.items.forEach { item ->
-                val identity = key(item)
+                val itemKey = key(item)
                 // A blank key cannot be compared to anything, so the item is kept rather than
                 // dropped: losing a title is worse than showing it twice. It gets no alternatives
                 // either, since nothing can be matched to it.
-                if (identity.isBlank()) {
+                if (itemKey.isBlank()) {
                     items += item
                     added += 1
                     return@forEach
                 }
+                val identity = titles.identityOf(itemKey, year(item))
                 // Recorded whether or not the title is shown from here: a copy that lost the
                 // ordering is exactly what a failed stream should fall back to.
                 alternatives.getOrPut(identity) { mutableListOf() }.add(source.sourceId)

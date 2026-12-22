@@ -248,4 +248,31 @@ class LibraryMatchingPolicyTest {
 
         assertEquals(MatchStatus.REJECTED, result.status)
     }
+
+    /** A number in the name is not the year the film came out in. */
+    @Test
+    fun `a film named after a year is recognised`() {
+        fun status(title: String, external: String, year: Int) =
+            LibraryMatchingPolicy.match(local(title = title), external(title = external, year = year)).status
+
+        assertEquals(MatchStatus.HIGH_CONFIDENCE, status("Blade Runner 2049", "Blade Runner 2049", 2017))
+        assertEquals(MatchStatus.HIGH_CONFIDENCE, status("1917", "1917", 2019))
+        assertEquals(MatchStatus.HIGH_CONFIDENCE, status("1917 (2019)", "1917", 2019))
+        assertEquals(MatchStatus.HIGH_CONFIDENCE, status("Duna 2021", "Duna", 2021))
+
+        assertEquals(MatchStatus.REJECTED, status("Duna 1984", "Duna", 2021))
+        assertEquals(MatchStatus.REJECTED, status("1917 (1970)", "1917", 2019))
+        assertEquals(MatchStatus.REJECTED, status("1917", "2012", 2009))
+    }
+
+    @Test
+    fun `the first film does not answer for a sequel named after a year`() {
+        val match =
+            LibraryMatchingPolicy.bestAutomaticMatch(
+                candidates = listOf(local(title = "Mulher-Maravilha")),
+                external = external(title = "Mulher-Maravilha 1984", year = 2020),
+            )
+
+        assertNull(match)
+    }
 }

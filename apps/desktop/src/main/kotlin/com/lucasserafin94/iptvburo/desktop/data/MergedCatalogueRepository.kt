@@ -8,6 +8,7 @@ import com.lucasserafin94.iptvburo.domain.model.ContentIdentity
 import com.lucasserafin94.iptvburo.domain.model.LibraryCandidate
 import com.lucasserafin94.iptvburo.domain.model.MergedSources
 import com.lucasserafin94.iptvburo.domain.model.shelfDeduplicationKey
+import com.lucasserafin94.iptvburo.domain.model.shelfYear
 import com.lucasserafin94.iptvburo.xtream.XtreamAccount
 import com.lucasserafin94.iptvburo.xtream.XtreamCatalogItem
 import com.lucasserafin94.iptvburo.xtream.XtreamCategory
@@ -409,7 +410,7 @@ class MergedCatalogueRepository(
                             )
                         }
                 val result =
-                    MergedSources.merge(contributions) { item -> item.name.shelfDeduplicationKey() }
+                    mergeByTitle(contributions)
                 synchronized(lock) {
                     // One filter at a time. Somebody browsing moves between a handful of views and
                     // comes back to them, but every remembered merge is a list of every matching
@@ -468,11 +469,19 @@ class MergedCatalogueRepository(
                         }.getOrDefault(emptyList()),
                 )
             }
-        return MergedSources
-            .merge(contributions) { item -> item.name.shelfDeduplicationKey() }
+        return mergeByTitle(contributions)
             .items
             .take(limit)
     }
+
+    /** One card per title. A film and a series of the same name are two titles. */
+    private fun mergeByTitle(
+        contributions: List<MergedSources.Contribution<XtreamCatalogItem>>,
+    ): MergedSources.Merged<XtreamCatalogItem> =
+        MergedSources.merge(contributions, year = { item -> item.name.shelfYear(item.year) }) { item ->
+            val key = item.name.shelfDeduplicationKey(item.year)
+            if (key.isEmpty()) key else "${item.contentType}:$key"
+        }
 
     /** Categories from every subscription, one entry per name. */
     override fun categories(contentType: XtreamContentType): List<XtreamCategory> {
@@ -528,8 +537,7 @@ class MergedCatalogueRepository(
                         }.getOrDefault(emptyList()),
                 )
             }
-        return MergedSources
-            .merge(contributions) { item -> item.name.shelfDeduplicationKey() }
+        return mergeByTitle(contributions)
             .items
             .take(limit)
     }
@@ -556,8 +564,7 @@ class MergedCatalogueRepository(
                         }.getOrDefault(emptyList()),
                 )
             }
-        return MergedSources
-            .merge(contributions) { item -> item.name.shelfDeduplicationKey() }
+        return mergeByTitle(contributions)
             .items
             .take(limit)
     }

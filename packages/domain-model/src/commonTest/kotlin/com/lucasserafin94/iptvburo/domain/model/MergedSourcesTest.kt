@@ -236,4 +236,61 @@ class MergedSourcesTest {
             "dois canais diferentes colapsaram num so",
         )
     }
+
+    /** What "one card per film" leaves of [titles], in order. */
+    private fun shelf(vararg titles: Pair<String, Int?>): List<String> {
+        val shown = ShelfTitles()
+        return titles.filter { (title, year) -> shown.add(title, year) }.map { it.first }
+    }
+
+    private fun assertAllShown(vararg titles: Pair<String, Int?>) =
+        assertEquals(titles.map { it.first }, shelf(*titles))
+
+    @Test
+    fun `sequels are never one card`() {
+        assertAllShown("Rocky" to null, "Rocky II" to null, "Rocky IV" to null, "Rocky V" to null, "Rocky vi" to null)
+        assertAllShown("Missão Impossível" to null, "Missão Impossível II" to null)
+        assertAllShown("Halloween" to null, "Halloween (II)" to null, "Halloween (3)" to null)
+        assertAllShown("Blade Runner" to null, "Blade Runner 2049" to null)
+        assertAllShown("Blade Runner" to 1982, "Blade Runner 2049" to 2017)
+        assertAllShown("Mulher-Maravilha" to null, "Mulher-Maravilha 1984" to null)
+        assertAllShown("Mulher-Maravilha" to 2017, "Mulher-Maravilha 1984" to 2020)
+        assertAllShown("1917" to null, "2012" to null)
+        // Nothing to compare by: shown, not swallowed.
+        assertAllShown("???" to null, "!!!" to null)
+    }
+
+    @Test
+    fun `remakes stay apart and an undated copy joins one of them`() {
+        assertAllShown("Duna (1984)" to null, "Duna (2021)" to null)
+        assertAllShown("Duna" to 1984, "Duna" to 2021)
+        assertEquals(listOf("Duna (1984)", "Duna (2021)"), shelf("Duna (1984)" to null, "Duna (2021)" to null, "Duna" to null))
+        assertEquals(listOf("Duna"), shelf("Duna" to null, "Duna (2021) 4K" to null, "Duna [DUB]" to 2021))
+    }
+
+    @Test
+    fun `the release year is not what tells two copies apart`() {
+        assertEquals(1, shelf("Out of Body (2026)" to null, "Out of Body" to null).size)
+        assertEquals(1, shelf("Out of Body" to 2026, "Out of Body - 2026" to null, "Out of Body 2026" to 2026).size)
+        // An unknown year, as providers fill it in.
+        assertEquals(1, shelf("Duna" to 0, "Duna" to 2021).size)
+    }
+
+    @Test
+    fun `merged lists keep both films of one name`() {
+        fun list(id: String, vararg titles: Pair<String, Int?>) = Contribution(id, id, titles.toList())
+        val merged =
+            MergedSources.merge(
+                listOf(
+                    list("grande", "Duna" to 2021, "Matrix" to 1999, "Alien" to 1979),
+                    list("pequena", "Duna" to 1984, "Matrix" to null),
+                ),
+                year = { it.second },
+            ) { it.first.shelfDeduplicationKey(it.second) }
+
+        assertEquals(listOf(2021, 1999, 1979, 1984), merged.items.map { it.second })
+        assertEquals(listOf("grande"), merged.sourcesFor("duna"))
+        assertEquals(listOf("pequena"), merged.sourcesFor("duna 1984"))
+        assertEquals(listOf("grande", "pequena"), merged.sourcesFor("matrix"))
+    }
 }
