@@ -1,4 +1,4 @@
-import { isAdmin, recordFailedAdminLogin } from './admin.js';
+import { isAdmin, recordFailedAdminLogin, recordSecurityAlert } from './admin.js';
 
 const SESSION_HOURS = 8;
 const encoder = new TextEncoder();
@@ -45,11 +45,20 @@ export async function confirmMfaSetup(request, code, env) {
   if (!row || !env.ADMIN_MFA_ENCRYPTION_KEY) {
     return { ok: false, status: 409, error: 'mfa_setup_missing' };
   }
+  // Finished enrolling: from here on a code is only ever checked at sign-in. Answering "right" or
+  // "wrong" here let whoever held a leaked token try codes without leaving a trace.
+  if (row.enabled_at) return { ok: false, status: 409, error: 'mfa_already_enabled' };
   const secret = await decryptSecret(row.secret_ciphertext, env.ADMIN_MFA_ENCRYPTION_KEY);
-  if (!(await verifyTotp(secret, code))) return { ok: false, status: 401, error: 'bad_mfa_code' };
+  if (!(await verifyTotp(secret, code))) {
+    await recordFailedAdminLogin('bad_mfa', request.cf?.country, env);
+    return { ok: false, status: 401, error: 'bad_mfa_code' };
+  }
   const now = new Date().toISOString();
   await env.DB.prepare('UPDATE admin_mfa SET enabled_at = ?, updated_at = ? WHERE id = 1')
     .bind(now, now).run();
+  // Every session so far was opened with the token alone. None of them may become one that passed
+  // MFA merely because it is now on.
+  await env.DB.prepare('DELETE FROM admin_sessions').run();
   return { ok: true, enabled: true };
 }
 
@@ -69,6 +78,13 @@ export async function createAdminSession(request, body, env) {
       await recordFailedAdminLogin('bad_mfa', country, env);
       return { ok: false, status: 401, error: 'mfa_required' };
     }
+  } else {
+    // It opens nothing but the enrolment. But whoever finishes that enrolment owns the panel, so if
+    // this was not the administrator they need to know now.
+    await recordSecurityAlert(
+      null, 'ADMIN_SESSION_WITHOUT_MFA', 'CRITICAL',
+      'Entrada com o token de administração antes de o MFA ter sido ativado', env,
+    );
   }
 
   const actor = normaliseActor(body?.actor);
@@ -90,7 +106,8 @@ export async function authenticateAdmin(request, env) {
     const hash = await sha256(session);
     const now = new Date().toISOString();
     const row = await env.DB.prepare(
-      'SELECT actor, expires_at FROM admin_sessions WHERE token_hash = ? AND expires_at > ?',
+      `SELECT actor, expires_at FROM admin_sessions WHERE token_hash = ? AND expires_at > ?
+         AND EXISTS (SELECT 1 FROM admin_mfa WHERE id = 1 AND enabled_at IS NOT NULL)`,
     ).bind(hash, now).first();
     if (row) {
       await env.DB.prepare('UPDATE admin_sessions SET last_used_at = ? WHERE token_hash = ?')
@@ -104,8 +121,16 @@ export async function authenticateAdmin(request, env) {
   // session, nothing else standing between it and every customer record — including, once a
   // provisioning payload starts passing through this panel, a customer's own Xtream credentials.
   // The token by itself still opens exactly enough to enrol MFA (/admin/mfa/setup, /admin/mfa/confirm,
-  // /admin/session), which do not call this function; it stops here.
+  // /admin/session), which do not call this function; it stops here. A session opened before the
+  // enrolment is that same token in another shape, so it stops here too.
   return null;
+}
+
+/** Ends the session a request presents. The session is the only proof needed to give it up. */
+export async function endAdminSession(request, env) {
+  const session = request.headers.get('x-admin-session') ?? '';
+  if (!session) return;
+  await env.DB.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').bind(await sha256(session)).run();
 }
 
 export async function cleanupAdminSessions(env) {

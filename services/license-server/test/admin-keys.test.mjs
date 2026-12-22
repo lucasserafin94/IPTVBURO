@@ -53,7 +53,7 @@ test('an unused key can be cancelled', async () => {
   const [code] = await createKeys(1, 30, 'lucas', env);
 
   assert.equal(await cancelKey(code, env), true);
-  assert.equal((await listKeys(env)).length, 0, 'the key should be gone');
+  assert.equal((await listKeys(env)).keys.length, 0, 'the key should be gone');
 });
 
 /**
@@ -88,7 +88,7 @@ test('a redeemed key cannot be cancelled', async () => {
     .run();
 
   assert.equal(await cancelKey(code, env), false);
-  assert.equal((await listKeys(env)).length, 1, 'the record must survive');
+  assert.equal((await listKeys(env)).keys.length, 1, 'the record must survive');
 });
 
 test('cancelling something that does not exist is refused rather than silently accepted', async () => {
@@ -116,7 +116,7 @@ test('cancelling one key leaves the others alone', async () => {
 
   await cancelKey(codes[1], env);
 
-  const remaining = (await listKeys(env)).map((key) => key.key_code).sort();
+  const remaining = (await listKeys(env)).keys.map((key) => key.key_code).sort();
   assert.deepEqual(remaining, [codes[0], codes[2]].sort());
 });
 
@@ -124,7 +124,7 @@ test('a key carries what it grants, who it is for, and when it was made', async 
   const env = environment();
   await createKeys(1, 730, 'lucas', env);
 
-  const [key] = await listKeys(env);
+  const { keys: [key] } = await listKeys(env);
   assert.equal(key.grant_days, 730, 'the duration must be stored');
   assert.equal(key.note, 'lucas', 'the note must be stored');
   assert.ok(key.created_at, 'the creation time must be stored');

@@ -71,6 +71,7 @@ import {
   recordSecurityAlert,
   searchDevices,
   summary,
+  supportEmailAccepted,
   transferLicence,
   updateDeviceSupport,
 } from './admin.js';
@@ -81,6 +82,7 @@ import {
   cleanupAdminSessions,
   confirmMfaSetup,
   createAdminSession,
+  endAdminSession,
 } from './admin-security.js';
 
 /**
@@ -278,6 +280,7 @@ export default {
         case '/admin/export':
         case '/admin/backup':
         case '/admin/session':
+        case '/admin/logout':
         case '/admin/mfa/status':
         case '/admin/mfa/setup':
         case '/admin/mfa/confirm':
@@ -331,8 +334,19 @@ async function handleAdmin(request, env, url) {
     return json(result.ok ? result : { error: result.error }, result.status ?? 200);
   }
 
+  if (url.pathname === '/admin/logout') {
+    if (request.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+    await endAdminSession(request, env);
+    return json({ ok: true });
+  }
+
   const administrator = await authenticateAdmin(request, env);
   if (!administrator) {
+    // The one refusal that says why, and only to a holder of the token, who can ask for the MFA
+    // status anyway: the panel has to know to offer the enrolment instead of "wrong token".
+    if (isAdmin(request, env) && !(await adminMfaStatus(env)).enabled) {
+      return json({ error: 'mfa_setup_required' }, 403);
+    }
     // 401 with no detail. Saying whether the token was missing or merely wrong tells someone
     // probing which of the two they are dealing with.
     return json({ error: 'unauthorized' }, 401);
@@ -391,6 +405,8 @@ async function handleAdmin(request, env, url) {
       const body = await readJson(request);
       const deviceId = validDeviceId(body.device);
       if (!deviceId) return json({ error: 'bad_device' }, 400);
+      // Saving it as empty erased the address already there, and answered that all was well.
+      if (!supportEmailAccepted(body.customerEmail)) return json({ error: 'bad_email' }, 400);
       const updated = await updateDeviceSupport(deviceId, body, env);
       if (!updated) return json({ error: 'not_found' }, 404);
       await recordAdminAudit(
@@ -539,7 +555,7 @@ async function handleAdmin(request, env, url) {
     }
 
     case '/admin/keys': {
-      if (request.method !== 'POST') return json({ keys: await listKeys(env) });
+      if (request.method !== 'POST') return json(await listKeys(env));
       const body = await readJson(request);
       const days = Math.max(1, Math.min(Number(body.days) || 30, 36_500));
       const count = Math.max(1, Math.min(Number(body.count) || 1, 50));
@@ -1227,8 +1243,21 @@ async function handleValidate(request, env) {
 
   await observeDevice(env, authorization.deviceId, body.deviceProfile, request.cf?.country, false, now);
   await expireIfDue(env, authorization.device, now);
-  await recordEvent(env, authorization.deviceId, 'validated', null, now);
+  await recordDailyValidation(env, authorization.deviceId, now);
   return await respondWithLicense(env, authorization.deviceId, authorization.nonce, now);
+}
+
+/** One line a day is enough to show the app was used; one per check buried everything else. */
+async function recordDailyValidation(env, deviceId, now) {
+  await env.DB.prepare(
+    `INSERT INTO events (device_id, kind, detail, created_at)
+     SELECT ?, 'validated', NULL, ?
+     WHERE NOT EXISTS (
+       SELECT 1 FROM events WHERE device_id = ? AND kind = 'validated' AND created_at >= ?
+     )`,
+  )
+    .bind(deviceId, iso(now), deviceId, `${iso(now).slice(0, 10)}T00:00:00.000Z`)
+    .run();
 }
 
 /**
@@ -3508,6 +3537,8 @@ function rateLimitBucketFor(pathname) {
   if (pathname === '/pair' || pathname === '/parear' || pathname === '/v1/pair/submit') return 'pair-submit';
   // Every way of trying a redemption key is one guess at the same secret, so they count together.
   if (KEY_GUESS_PATHS.has(pathname)) return 'key-guess';
+  // Both check a code from the same authenticator.
+  if (pathname === '/admin/session' || pathname === '/admin/mfa/confirm') return 'admin-login';
   return pathname;
 }
 

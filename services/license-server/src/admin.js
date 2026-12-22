@@ -38,7 +38,10 @@ const ADMIN_DEVICE_COLUMNS = `
       SELECT 1 FROM redemption_keys
       WHERE redemption_keys.redeemed_by = devices.device_id
     ) THEN 'ACTIVATION_KEY'
-    WHEN devices.purchased_at IS NOT NULL THEN 'MANUAL'
+    WHEN devices.purchased_at IS NOT NULL OR devices.status = 'ACTIVE' OR EXISTS (
+      SELECT 1 FROM events
+      WHERE events.device_id = devices.device_id AND events.kind IN ('granted', 'transferred_in')
+    ) THEN 'MANUAL'
     ELSE 'TRIAL'
   END AS source`;
 
@@ -65,6 +68,16 @@ export function isAdmin(request, env) {
 }
 
 const DEVICE_LIST_LIMIT = 100;
+
+/**
+ * Active or trial devices lapsing within a week.
+ *
+ * Shared by the summary figure and the list it opens, so that the list is the figure.
+ */
+const EXPIRING_SOON = `
+  archived_at IS NULL AND status IN ('ACTIVE', 'TRIAL')
+  AND COALESCE(expires_at, trial_ends_at) BETWEEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                                              AND strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+7 days')`;
 
 /**
  * How a device list is ordered.
@@ -113,6 +126,17 @@ export async function devicesByStatus(status, env, sort) {
          WHERE archived_at IS NULL ${orderBy} LIMIT ${DEVICE_LIST_LIMIT}`,
       ).all(),
       env.DB.prepare('SELECT COUNT(*) AS n FROM devices WHERE archived_at IS NULL').first(),
+    ]);
+    return { devices: results ?? [], total: Number(total?.n ?? 0) };
+  }
+
+  if (wanted === 'EXPIRING') {
+    const [{ results }, total] = await Promise.all([
+      env.DB.prepare(
+        `SELECT ${ADMIN_DEVICE_COLUMNS} FROM devices
+         WHERE ${EXPIRING_SOON} ${orderBy} LIMIT ${DEVICE_LIST_LIMIT}`,
+      ).all(),
+      env.DB.prepare(`SELECT COUNT(*) AS n FROM devices WHERE ${EXPIRING_SOON}`).first(),
     ]);
     return { devices: results ?? [], total: Number(total?.n ?? 0) };
   }
@@ -171,25 +195,32 @@ export async function paidDevices(env, sort) {
   return { devices: results ?? [], total: Number(total?.n ?? 0) };
 }
 
-/** Finds devices by code, model, manufacturer, platform, country, legacy MAC or note. */
+/** Everything on a device card that someone asking for help might quote. */
+const SEARCHED_COLUMNS = [
+  'device_id', 'mac_address', 'note', 'manufacturer', 'model', 'platform', 'device_type',
+  'app_version', 'activation_country', 'last_country',
+  'display_name', 'customer_name', 'customer_email', 'order_reference', 'support_note',
+];
+
+/**
+ * Finds devices by code, hardware, platform, country, note, or the customer's own details.
+ *
+ * INSTR rather than LIKE: D1 refuses a LIKE pattern over fifty bytes, which an e-mail address can
+ * reach. SQLite's LOWER() knows ASCII only, so the accented capitals are lowered one by one, or
+ * "João" would not be found by "JOÃO".
+ */
 export async function searchDevices(query, env) {
-  const term = `%${String(query ?? '').trim().toUpperCase()}%`;
+  const text = SEARCHED_COLUMNS.map((column) => `COALESCE(${column}, '')`).join(" || ' | ' || ");
+  const lowered = [...'ÁÀÂÃÄÉÈÊËÍÌÎÏÓÒÔÕÖÚÙÛÜÇÑ'].reduce(
+    (sql, letter) => `REPLACE(${sql}, '${letter}', '${letter.toLowerCase()}')`, `LOWER(${text})`,
+  );
   const { results } = await env.DB.prepare(
     `SELECT ${ADMIN_DEVICE_COLUMNS} FROM devices
-     WHERE UPPER(device_id) LIKE ?
-        OR UPPER(COALESCE(mac_address, '')) LIKE ?
-        OR UPPER(COALESCE(note, '')) LIKE ?
-        OR UPPER(COALESCE(manufacturer, '')) LIKE ?
-        OR UPPER(COALESCE(model, '')) LIKE ?
-        OR UPPER(COALESCE(platform, '')) LIKE ?
-        OR UPPER(COALESCE(device_type, '')) LIKE ?
-        OR UPPER(COALESCE(app_version, '')) LIKE ?
-        OR UPPER(COALESCE(activation_country, '')) LIKE ?
-        OR UPPER(COALESCE(last_country, '')) LIKE ?
+     WHERE INSTR(${lowered}, ?) > 0
      ORDER BY archived_at IS NOT NULL, COALESCE(last_seen_at, updated_at) DESC
      LIMIT 50`,
   )
-    .bind(term, term, term, term, term, term, term, term, term, term)
+    .bind(String(query ?? '').trim().toLowerCase())
     .all();
   return results ?? [];
 }
@@ -493,9 +524,11 @@ export async function deviceDetails(deviceId, env) {
     `SELECT ${ADMIN_DEVICE_COLUMNS} FROM devices WHERE device_id = ?`,
   ).bind(deviceId).first();
   if (!device) return null;
+  // Without the daily licence checks: last_seen_at already says when the app was last used, and fifty
+  // of them pushed out the purchase or the block this history is opened to find.
   const { results } = await env.DB.prepare(
     `SELECT kind, detail, created_at FROM events
-     WHERE device_id = ? ORDER BY created_at DESC, id DESC LIMIT 50`,
+     WHERE device_id = ? AND kind <> 'validated' ORDER BY created_at DESC, id DESC LIMIT 50`,
   ).bind(deviceId).all();
   return { device, events: results ?? [] };
 }
@@ -560,11 +593,16 @@ export async function cancelKey(keyCode, env) {
   return cancelled;
 }
 
+/** Unused keys first: they still work, so they are the ones that must stay within reach. */
 export async function listKeys(env) {
-  const { results } = await env.DB.prepare(
-    'SELECT * FROM redemption_keys ORDER BY created_at DESC LIMIT 100',
-  ).all();
-  return results ?? [];
+  const [{ results }, total] = await Promise.all([
+    env.DB.prepare(
+      `SELECT * FROM redemption_keys
+       ORDER BY redeemed_by IS NOT NULL, created_at DESC LIMIT 500`,
+    ).all(),
+    env.DB.prepare('SELECT COUNT(*) AS n FROM redemption_keys').first(),
+  ]);
+  return { keys: results ?? [], total: Number(total?.n ?? 0) };
 }
 
 /** The history of one device, for the questions that arrive months later. */
@@ -603,11 +641,7 @@ export async function summary(env) {
   // about to lose access, and therefore how many are worth reaching before that happens rather than
   // after. "expired" only ever counts what has *already* been lost.
   const expiringSoon = await env.DB.prepare(
-    `SELECT COUNT(*) AS n FROM devices
-     WHERE archived_at IS NULL AND status IN ('ACTIVE', 'TRIAL')
-       AND COALESCE(expires_at, trial_ends_at) IS NOT NULL
-       AND COALESCE(expires_at, trial_ends_at) BETWEEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                                                   AND strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+7 days')`,
+    `SELECT COUNT(*) AS n FROM devices WHERE ${EXPIRING_SOON}`,
   ).first();
   return {
     active: active?.n ?? 0,
@@ -618,6 +652,11 @@ export async function summary(env) {
     archived: archived?.n ?? 0,
     expiringSoon: expiringSoon?.n ?? 0,
   };
+}
+
+/** Whether an e-mail typed for support can be saved. An empty one can: that clears the field. */
+export function supportEmailAccepted(value) {
+  return supportText(value, 254) === null || supportEmail(value) !== null;
 }
 
 /** Updates optional support labels; licence state and payment ownership are deliberately untouched. */
@@ -667,7 +706,7 @@ export async function financialOverview(env) {
        payments.amount_refunded_minor, payments.currency, payments.paid_at,
        payments.created_at, payments.updated_at, devices.last_country
      FROM payments LEFT JOIN devices ON devices.device_id = payments.device_id
-     ORDER BY payments.created_at DESC LIMIT 200`,
+     ORDER BY payments.status = 'PENDING', payments.created_at DESC LIMIT 200`,
   ).all();
   const { results: googlePlay } = await env.DB.prepare(
     `SELECT google_play_purchases.device_id, google_play_purchases.status,
@@ -678,14 +717,22 @@ export async function financialOverview(env) {
      LEFT JOIN devices ON devices.device_id = google_play_purchases.device_id
      ORDER BY google_play_purchases.created_at DESC LIMIT 200`,
   ).all();
+  // Pressing the buy button records a PENDING row before anyone pays. Those are counted apart: a
+  // checkout left open is not a payment, though some payment methods do stay pending for days.
   const { results: monthly } = await env.DB.prepare(
     `SELECT substr(COALESCE(paid_at, created_at), 1, 7) AS month, currency,
        COUNT(*) AS payments,
-       SUM(CASE WHEN status <> 'PENDING' THEN amount_minor ELSE 0 END) AS gross_minor,
+       SUM(amount_minor) AS gross_minor,
        SUM(amount_refunded_minor) AS refunded_minor
-     FROM payments GROUP BY month, currency ORDER BY month DESC, currency LIMIT 36`,
+     FROM payments WHERE status <> 'PENDING' GROUP BY month, currency ORDER BY month DESC, currency LIMIT 36`,
   ).all();
-  return { stripe: stripe ?? [], googlePlay: googlePlay ?? [], monthly: monthly ?? [] };
+  const open = await env.DB.prepare("SELECT COUNT(*) AS n FROM payments WHERE status = 'PENDING'").first();
+  return {
+    stripe: stripe ?? [],
+    googlePlay: googlePlay ?? [],
+    monthly: monthly ?? [],
+    openCheckouts: Number(open?.n ?? 0),
+  };
 }
 
 export async function recordSecurityAlert(deviceId, kind, severity, detail, env) {
@@ -813,7 +860,8 @@ export async function adminBackup(env) {
     `SELECT ${ADMIN_DEVICE_COLUMNS} FROM devices ORDER BY updated_at DESC`,
   ).all();
   const { results: events } = await env.DB.prepare(
-    'SELECT device_id, kind, detail, created_at FROM events ORDER BY created_at DESC LIMIT 10000',
+    `SELECT device_id, kind, detail, created_at FROM events
+     WHERE kind <> 'validated' ORDER BY created_at DESC LIMIT 10000`,
   ).all();
   const finances = await financialOverview(env);
   const audit = await listAdminAudit(env);

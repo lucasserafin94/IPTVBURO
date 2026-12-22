@@ -9,6 +9,12 @@
  * including the customer-facing pages, which have no business seeing it.
  */
 
+/**
+ * The version every platform is released at. Update it with each release: it is what the panel's
+ * "APP DESATUALIZADO" tag and filter compare against. See IMPLANTAR.md.
+ */
+const CURRENT_APP_VERSION = '4.5.0';
+
 export function adminPage() {
   return `<!doctype html>
 <html lang="pt">
@@ -142,6 +148,7 @@ export function adminPage() {
     </label>
     <button type="submit">Entrar</button>
     <p class="sub" id="loginError" role="alert" aria-live="polite" style="color:#e08585"></p>
+    <div id="enrol" role="status" aria-live="polite"></div>
   </form>
 
   <div id="panel" class="hidden">
@@ -174,8 +181,8 @@ export function adminPage() {
       <p class="sub">País aproximado pela rede (pode mudar com VPN ou rede móvel). IP e localização exata não são armazenados.</p>
       <form class="toolbar" onsubmit="event.preventDefault(); search()">
         <label class="field">
-          <span>Código, modelo, fabricante, plataforma, país ou nota</span>
-          <input id="query" autocomplete="off" placeholder="Ex.: Samsung, Windows, BR, código...">
+          <span>Código, cliente, e-mail, pedido, modelo, plataforma, país ou nota</span>
+          <input id="query" autocomplete="off" placeholder="Ex.: Maria, pedido 123, Samsung, BR, código...">
         </label>
         <label class="field">
           <span>Mostrar</span>
@@ -186,13 +193,14 @@ export function adminPage() {
             <option value="paid">Pagaram</option>
             <option value="REVOKED">Bloqueados</option>
             <option value="EXPIRED">Expirados</option>
+            <option value="EXPIRING">Vencem em 7 dias</option>
             <option value="ARCHIVED">Apagados da lista</option>
           </select>
         </label>
         <button type="submit">Procurar</button>
       </form>
       <div class="row" style="margin-top:10px">
-        <label class="field"><span>Plataforma</span><select id="platformFilter" onchange="applyLocalFilters()"><option value="">Todas</option><option value="WINDOWS">Windows</option><option value="ANDROID">Android</option><option value="TIZEN">Samsung Tizen</option><option value="WEBOS">LG webOS</option></select></label>
+        <label class="field"><span>Plataforma</span><select id="platformFilter" onchange="applyLocalFilters()"><option value="">Todas</option><option value="WINDOWS">Windows</option><option value="MACOS">macOS</option><option value="ANDROID">Android</option><option value="TIZEN">Samsung Tizen</option><option value="WEBOS">LG webOS</option></select></label>
         <label class="field"><span>País</span><input id="countryFilter" maxlength="2" placeholder="BR" oninput="applyLocalFilters()" style="width:90px"></label>
         <label class="field"><span>Atualização</span><select id="updateFilter" onchange="applyLocalFilters()"><option value="">Todas</option><option value="outdated">Desatualizados</option><option value="current">Atualizados</option></select></label>
         <label class="field"><span>Ordenar por</span><select id="sortOrder" onchange="refreshDevices()"><option value="recent">Uso recente</option><option value="expiring">Vence primeiro</option></select></label>
@@ -219,6 +227,18 @@ export function adminPage() {
         <button type="button" onclick="grant()">Liberar</button>
       </div>
       <p class="sub" id="grantResult" role="status" aria-live="polite"></p>
+    </div>
+
+    <div class="panel">
+      <h2>Transferir licença</h2>
+      <p class="sub">Para quem reinstalou o aplicativo ou trocou de aparelho e ficou com um código novo. O tempo, o pagamento e os códigos de ativação passam para o código novo; o antigo é bloqueado e sai da lista.</p>
+      <div class="row">
+        <label class="field"><span>Código antigo</span><input id="transferFrom" placeholder="XXXX-XXXX-XXXX" style="width:190px"></label>
+        <label class="field"><span>Código novo</span><input id="transferTo" placeholder="XXXX-XXXX-XXXX" style="width:190px"></label>
+        <label class="field" style="flex:1"><span>Motivo (fica registrado)</span><input id="transferNote"></label>
+        <button type="button" onclick="transfer()">Transferir</button>
+      </div>
+      <p class="sub" id="transferResult" role="status" aria-live="polite"></p>
     </div>
 
     <div class="panel">
@@ -251,11 +271,13 @@ export function adminPage() {
   // reaches its first await, so declaring it later makes a returning signed-in tab hit the
   // temporal dead zone and show the login screen after every refresh.
   let lastStatus = 0;
+  // The reason the server gave with that status, when it gave one.
+  let lastError = '';
 
   if (token) { verify(); }
 
   async function signIn() {
-    token = document.getElementById('token').value.trim();
+    token = document.getElementById('token').value.trim() || token;
     actor = document.getElementById('actor').value.trim() || 'Administrador';
     const code = document.getElementById('mfaCode').value.trim();
     lastStatus = 0;
@@ -282,18 +304,34 @@ export function adminPage() {
   }
 
   function signOut() {
+    // Asked of the server as well, or the session would go on working for whoever copied it. The
+    // page is cleared whatever the answer.
+    fetch('/admin/logout', {
+      method: 'POST', headers: { 'x-admin-session': adminSession }, keepalive: true,
+    }).catch(function () {});
     token = '';
     adminSession = '';
     sessionStorage.removeItem('buro-admin');
     sessionStorage.removeItem('buro-admin-session');
     document.getElementById('panel').classList.add('hidden');
     document.getElementById('login').classList.remove('hidden');
+    ['stats', 'results', 'securityResult', 'financeResult', 'keyResult'].forEach(function (id) {
+      document.getElementById(id).innerHTML = '';
+    });
+    currentDevices = [];
     document.getElementById('token').value = '';
+    document.getElementById('mfaCode').value = '';
     document.getElementById('token').focus();
   }
 
   async function verify() {
     const response = await api('/admin/summary');
+    if (!response && lastError === 'mfa_setup_required') {
+      // The right token, and nothing else is open yet: the enrolment has to come first.
+      document.getElementById('loginError').textContent = '';
+      await loadMfa();
+      return;
+    }
     if (!response) {
       // Whichever of the three it was. "Token inválido" for all of them sent us hunting for a wrong
       // password when the server was answering something else entirely, and the difference between
@@ -307,6 +345,7 @@ export function adminPage() {
     }
     sessionStorage.setItem('buro-admin', token);
     sessionStorage.setItem('buro-admin-session', adminSession);
+    document.getElementById('enrol').innerHTML = '';
     document.getElementById('login').classList.add('hidden');
     document.getElementById('panel').classList.remove('hidden');
     document.getElementById('stats').innerHTML =
@@ -341,11 +380,12 @@ export function adminPage() {
 
   async function showExpiringSoon() {
     document.getElementById('sortOrder').value = 'expiring';
-    await listByStatus('ALL');
+    await listByStatus('EXPIRING');
   }
 
   async function api(path, body) {
     lastStatus = 0;
+    lastError = '';
     try {
       const response = await fetch(path, {
         method: body ? 'POST' : 'GET',
@@ -358,7 +398,11 @@ export function adminPage() {
         body: body ? JSON.stringify(body) : undefined,
       });
       lastStatus = response.status;
-      if (!response.ok) return null;
+      if (!response.ok) {
+        const refusal = await response.json().catch(function () { return null; });
+        lastError = refusal && refusal.error ? String(refusal.error) : '';
+        return null;
+      }
       return await response.json();
     } catch { return null; }
   }
@@ -529,8 +573,35 @@ export function adminPage() {
     if (!device) return;
     const result = await api('/admin/grant', { device: device, days: days, note: note });
     document.getElementById('grantResult').textContent =
-      result ? 'Liberado por ' + days + ' dias.' : 'Falhou — confira o código do dispositivo.';
+      result ? 'Liberado por ' + days + ' dias.' : licenceError(lastError);
     if (result) await refreshDevices();
+  }
+
+  async function transfer() {
+    const from = document.getElementById('transferFrom').value.trim().toUpperCase();
+    const to = document.getElementById('transferTo').value.trim().toUpperCase();
+    if (!from || !to) return;
+    if (!confirm('Transferir a licença de ' + from + ' para ' + to + '?\\n\\nO código ' + from
+      + ' deixa de funcionar.')) return;
+    const result = await api('/admin/transfer', {
+      from: from, to: to, note: document.getElementById('transferNote').value.trim(),
+    });
+    document.getElementById('transferResult').innerHTML = result
+      ? 'Licença transferida para ' + esc(to) + '. Válida até ' + date(result.expiresAt) + '.'
+      : esc(licenceError(lastError));
+    if (result) await refreshDevices();
+  }
+
+  /** Why a licence could not be granted or moved, in words that say what to do next. */
+  function licenceError(error) {
+    return {
+      bad_device: 'Falhou — confira o código do dispositivo.',
+      not_registered: 'Esse código ainda não apareceu no servidor. Peça ao cliente para abrir o aplicativo com internet e confira o código.',
+      identity_upgrade_required: 'Esse aparelho usa uma versão antiga. Peça ao cliente para atualizar o aplicativo e abri-lo com internet.',
+      device_changed: 'O aparelho mudou neste instante (pagamento ou reembolso). Atualize a lista e tente de novo.',
+      same_device: 'Os dois códigos são iguais.',
+      nothing_to_transfer: 'O código antigo não tem uma licença em vigor para transferir.',
+    }[error] || 'Falhou. Tente novamente.';
   }
 
   async function revoke(device) {
@@ -678,15 +749,22 @@ export function adminPage() {
 
   async function saveSupport(device) {
     const key = device.replace(/-/g, '');
+    const email = document.getElementById('support-email-' + key).value.trim();
+    if (email && !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+      return alert('E-mail inválido. Corrija ou deixe em branco; nada foi salvo.');
+    }
     const result = await api('/admin/support', {
       device: device,
       displayName: document.getElementById('support-name-' + key).value,
       customerName: document.getElementById('support-customer-' + key).value,
-      customerEmail: document.getElementById('support-email-' + key).value,
+      customerEmail: email,
       orderReference: document.getElementById('support-order-' + key).value,
       supportNote: document.getElementById('support-note-' + key).value,
     });
-    if (!result) return alert('Não foi possível salvar os dados de atendimento.');
+    if (!result) {
+      return alert(lastError === 'bad_email' ? 'E-mail inválido; nada foi salvo.'
+        : 'Não foi possível salvar os dados de atendimento.');
+    }
     await refreshDevices();
   }
 
@@ -728,8 +806,10 @@ export function adminPage() {
     if (!result) { target.textContent = 'Falhou.'; return; }
     if (!result.keys.length) { target.innerHTML = '<p class="sub">Nenhum código ainda.</p>'; return; }
 
-    target.innerHTML =
-      '<div class="table-wrap"><table><thead><tr>'
+    target.innerHTML = (result.keys.length < result.total
+        ? '<p class="sub">Mostrando ' + result.keys.length + ' de ' + result.total
+          + ' códigos, os livres primeiro.</p>' : '')
+      + '<div class="table-wrap"><table><thead><tr>'
       + '<th>Código</th><th>Vale</th><th>Para quem</th><th>Criado</th><th>Estado</th><th>Ações</th>'
       + '</tr></thead><tbody>'
       + result.keys.map(function (key) {
@@ -795,6 +875,7 @@ export function adminPage() {
     }).join('');
     target.innerHTML = '<h3>Totais mensais Stripe</h3><div class="table-wrap"><table><thead><tr><th>Mês</th><th>Moeda</th><th>Pagamentos</th><th>Bruto</th><th>Reembolsado</th></tr></thead><tbody>'
       + (totals || '<tr><td colspan="5">Sem pagamentos</td></tr>') + '</tbody></table></div>'
+      + '<p class="sub">Checkouts abertos, ainda sem pagamento: ' + Number(result.openCheckouts || 0) + '</p>'
       + '<h3 style="margin-top:18px">Transações</h3><div class="table-wrap"><table><thead><tr><th>Dispositivo</th><th>Origem</th><th>Estado</th><th>Valor</th><th>Reembolso</th><th>País</th><th>Data</th></tr></thead><tbody>'
       + (stripe + google || '<tr><td colspan="7">Sem transações</td></tr>') + '</tbody></table></div>';
   }
@@ -837,8 +918,14 @@ export function adminPage() {
       }).join('') + '</tbody></table></div>' : '<p class="sub">Nenhuma ação administrativa registrada ainda.</p>';
   }
 
+  /** Where the MFA steps are drawn: in the panel, or under the sign-in while it is still closed. */
+  function mfaTarget() {
+    const closed = document.getElementById('panel').classList.contains('hidden');
+    return document.getElementById(closed ? 'enrol' : 'securityResult');
+  }
+
   async function loadMfa() {
-    const target = document.getElementById('securityResult');
+    const target = mfaTarget();
     const status = await api('/admin/mfa/status');
     if (!status) { target.textContent = 'Não foi possível consultar o MFA.'; return; }
     if (status.enabled) {
@@ -846,24 +933,26 @@ export function adminPage() {
       return;
     }
     target.innerHTML = status.available
-      ? '<p><span class="tag trial">MFA PENDENTE</span> Ative usando Google Authenticator, Microsoft Authenticator, 1Password ou similar.</p><button onclick="beginMfa()">Iniciar configuração MFA</button>'
-      : '<p class="over">A chave de criptografia MFA ainda não está configurada no servidor.</p>';
+      ? '<p><span class="tag trial">MFA PENDENTE</span> O painel só abre depois de ativar o MFA. Use Google Authenticator, Microsoft Authenticator, 1Password ou similar.</p><button type="button" onclick="beginMfa()">Iniciar configuração MFA</button>'
+      : '<p class="over">Falta o segredo ADMIN_MFA_ENCRYPTION_KEY no servidor. Sem ele não é possível ativar o MFA, e o painel não abre. Crie-o como explica o guia IMPLANTAR.md e entre de novo.</p>';
   }
 
   async function beginMfa() {
-    const target = document.getElementById('securityResult');
+    const target = mfaTarget();
     const result = await api('/admin/mfa/setup', {});
     if (!result) { target.textContent = 'Não foi possível iniciar o MFA.'; return; }
     target.innerHTML = '<p>Adicione uma conta no autenticador usando esta chave:</p><p class="keys"><code>'
       + esc(result.secret) + '</code></p><p class="sub">Ou use o endereço TOTP: <code>' + esc(result.otpauth)
-      + '</code></p><label class="field" style="max-width:220px"><span>Código de 6 dígitos</span><input id="mfaConfirmCode" inputmode="numeric" maxlength="6"></label><button style="margin-top:10px" onclick="confirmMfa()">Confirmar e ativar</button>';
+      + '</code></p><label class="field" style="max-width:220px"><span>Código de 6 dígitos</span><input id="mfaConfirmCode" inputmode="numeric" maxlength="6"></label><button type="button" style="margin-top:10px" onclick="confirmMfa()">Confirmar e ativar</button>';
   }
 
   async function confirmMfa() {
     const code = document.getElementById('mfaConfirmCode').value.trim();
     const result = await api('/admin/mfa/confirm', { code: code });
     if (!result) return alert('Código inválido. Aguarde o próximo código e tente novamente.');
-    await loadMfa();
+    // Enrolling ends every earlier session, this one included; the same code opens the real one.
+    document.getElementById('mfaCode').value = code;
+    await signIn();
   }
 
   async function downloadAdmin(path) {
@@ -890,9 +979,8 @@ export function adminPage() {
   }
 
   function isOutdated(device) {
-    const minimum = { WINDOWS: '2.0.0-alpha.5', ANDROID: '0.2.0-alpha.9' }[device.platform];
-    if (!minimum || !device.app_version) return false;
-    return compareVersion(device.app_version, minimum) < 0;
+    if (!device.app_version) return false;
+    return compareVersion(device.app_version, '${CURRENT_APP_VERSION}') < 0;
   }
 
   function compareVersion(left, right) {
@@ -910,6 +998,9 @@ export function adminPage() {
       RAPID_COUNTRY_CHANGE: 'Mudança rápida de país',
       REPEATED_INVALID_KEYS: 'Muitas chaves inválidas',
       PAYMENT_DEVICE_CONFLICT: 'Pagamento em outro aparelho',
+      PAYMENT_NOT_APPLIED: 'Pagamento recebido que não alterou a licença',
+      DUPLICATE_PAYMENT: 'Aparelho pago duas vezes',
+      ADMIN_SESSION_WITHOUT_MFA: 'Entrada no painel antes de ativar o MFA',
       REPEATED_ADMIN_LOGIN_FAILURES: 'Muitas tentativas de login administrativo recusadas',
     }[value] || value;
   }
@@ -956,7 +1047,7 @@ export function adminPage() {
   }
 
   function platformLabel(value) {
-    return { WINDOWS: 'Windows', ANDROID: 'Android', TIZEN: 'Samsung Tizen', WEBOS: 'LG webOS' }[value]
+    return { WINDOWS: 'Windows', MACOS: 'macOS', ANDROID: 'Android', TIZEN: 'Samsung Tizen', WEBOS: 'LG webOS' }[value]
       || 'Ainda não informado';
   }
 
@@ -991,6 +1082,7 @@ export function adminPage() {
       google_play_purchased: 'Google Play', redeemed: 'Código usado', granted: 'Liberado',
       revoked: 'Bloqueado', refunded: 'Reembolsado', archived: 'Apagado da lista',
       restored: 'Restaurado', identity_adopted: 'Identidade atualizada',
+      transferred_out: 'Licença transferida para outro código', transferred_in: 'Licença recebida de outro código',
     }[value] || value;
   }
 
