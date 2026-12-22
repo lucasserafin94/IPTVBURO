@@ -374,6 +374,12 @@ var BuroStorage = (function () {
         }, success, failure);
     }
 
+    function countByIndex(storeName, indexName, key, success, failure) {
+        requestStore(storeName, 'readonly', function (store) {
+            return store.index(indexName).count(key);
+        }, success, failure);
+    }
+
     function byIndex(storeName, indexName, key, success, failure) {
         requestStore(storeName, 'readonly', function (store) {
             return store.index(indexName).getAll(key);
@@ -1192,6 +1198,7 @@ var BuroStorage = (function () {
         foldByIndex: foldByIndex,
         wherePage: wherePage,
         countWhere: countWhere,
+        countByIndex: countByIndex,
         searchPage: searchPage,
         deleteSourceData: deleteSourceData,
         clearCatalogue: clearCatalogue,

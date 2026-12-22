@@ -82,7 +82,9 @@ var BuroXtream = (function () {
         var providerId = row.stream_id != null ? row.stream_id :
             (row.series_id != null ? row.series_id : index);
         var extension = row.container_extension || (contentType === 'LIVE' ? 'ts' : 'mp4');
-        var rating = row.rating_5based != null ? row.rating_5based : row.rating;
+        /* Always 0 to 10, as in the other sources: the filter, the order and the
+           highlight compare it as it is. */
+        var rating = Number(row.rating) > 0 ? Number(row.rating) : (Number(row.rating_5based) || 0) * 2;
         var providerAddedAt = Number(row.added != null ? row.added : row.added_at);
         var locator = {
             kind: 'xtream', contentType: contentType,

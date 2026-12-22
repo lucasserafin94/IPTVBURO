@@ -80,6 +80,9 @@ var BuroNetwork = (function () {
                 completed = true;
                 success(text, xhr.status);
             };
+            if (options.onProgress) {
+                xhr.onprogress = function (event) { if (!completed) { options.onProgress(Number(event.loaded) || 0); } };
+            }
             xhr.onerror = function () { fail('NETWORK_ERROR'); };
             xhr.ontimeout = function () { fail('NETWORK_TIMEOUT'); };
             xhr.onabort = function () { fail('NETWORK_ABORTED'); };

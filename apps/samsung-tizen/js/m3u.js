@@ -16,7 +16,8 @@ var BuroM3u = (function () {
         return attributes;
     }
 
-    function contentType(url, group) {
+    /* Up to 4.5.0 the words of the group were enough: "Canais | Filmes" was films. */
+    function wordContentType(url, group) {
         var value = (String(url || '') + ' ' + String(group || '')).toLowerCase();
         if (/\/(movie|vod)\//.test(value) || /\b(movie|movies|filmes|film)\b/.test(value)) {
             return BuroDomain.CONTENT.MOVIE;
@@ -25,6 +26,24 @@ var BuroM3u = (function () {
             return BuroDomain.CONTENT.SERIES;
         }
         return BuroDomain.CONTENT.LIVE;
+    }
+
+    /*
+      The address says it best; then a group that opens with "Canais", "TV" or
+      "Ao vivo" holds channels, whatever they show; then the words. A video file
+      is never a channel, and .ts or .m3u8 say nothing: lists serve films so too.
+    */
+    function contentType(url, group) {
+        var address = String(url || '').toLowerCase();
+        var name = String(group || '').toLowerCase();
+        if (/\/(movie|vod|series|episode)\//.test(address)) { return wordContentType(address, ''); }
+        if (/\/live\//.test(address)) { return BuroDomain.CONTENT.LIVE; }
+        if (!/\.(mp4|mkv|avi)$/.test(address.split(/[?#]/)[0]) &&
+                /^[^a-z0-9\u00c0-\u024f]*(canais|canal|live|tv|ao vivo)(?![a-z0-9\u00c0-\u024f])/.test(name) &&
+                !/^[^a-z0-9]*tv[^a-z0-9]+(series|séries|serie)\b/.test(name)) {
+            return BuroDomain.CONTENT.LIVE;
+        }
+        return wordContentType(address, name);
     }
 
     /*
@@ -104,7 +123,11 @@ var BuroM3u = (function () {
         var tvgId;
         var titleKey;
         var occurrences = {};
+        var formerOccurrences = {};
+        var groupOfId = {};
         var legacyName;
+        var formerType;
+        var formerKey;
 
         if (!/^#EXTM3U/i.test(BuroDomain.trim(lines[0] || ''))) {
             throw new Error('M3U_HEADER_REQUIRED');
@@ -147,12 +170,24 @@ var BuroM3u = (function () {
                     tvgId: tvgId || null
                 }
             });
+            /* A channel listed again in another group is a row of its own there.
+               The first one keeps the id that favourites already know, and the
+               group, not a count, tells the others apart when the list moves. */
+            if (!groupOfId[item.id]) { groupOfId[item.id] = titleKey; }
+            else if (groupOfId[item.id] !== titleKey) { item.id = BuroDomain.id('item', item.id + '\n' + titleKey); }
+            formerType = wordContentType(line, group);
+            formerKey = formerType + '\n' + group + '\n' + name;
+            if (!tvgId) { formerOccurrences[formerKey] = (formerOccurrences[formerKey] || 0) + 1; }
             entries.push({
                 item: item,
                 group: group,
                 streamUrl: line,
                 // Mantida somente no resultado em memória; metadata() devolve apenas `item`.
                 artworkUrl: attrs['tvg-logo'] || null,
+                /* The type and id of this title before its group was read as channels. */
+                formerType: formerType,
+                formerId: tvgId || formerType === itemType ? null : BuroDomain.id('item', sourceId + ':' +
+                    titleIdentity(formerKey + '\n' + formerOccurrences[formerKey]) + ':' + BuroDomain.trim(name)),
                 /* Como a versão anterior identificava esta mesma linha. */
                 legacyName: storedName(legacyName),
                 legacyId: BuroDomain.id('item', sourceId + ':' + (attrs['tvg-id'] || String(entries.length)) +
@@ -203,6 +238,15 @@ var BuroM3u = (function () {
             return tvgId ? ['tvg\n' + tvgId + '\n' + name] :
                 ['group\n' + categoryId + '\n' + name, 'type\n' + type + '\n' + name];
         }
+        /* A title stored as a film before its group was read as channels is found
+           by the keys it had then. */
+        function entryKeys(entry, name) {
+            var tvgId = entry.item.locator.tvgId;
+            var keys = keysFor(tvgId, entry.item.categoryId, entry.item.contentType, name);
+            return tvgId || entry.formerType === entry.item.contentType ? keys :
+                keys.concat(keysFor(tvgId, BuroDomain.id('category', entry.item.sourceId + ':' + entry.formerType +
+                    ':' + entry.group), entry.formerType, name));
+        }
         function rowKeys(row) { return keysFor(rowTvgId(row), row.categoryId, row.contentType, row.name); }
         function usesTitleIdentity(row) { return /^m3u-/.test(String(row.providerItemId || '')) && !rowTvgId(row); }
         function nameMatches(row, entry) {
@@ -252,11 +296,13 @@ var BuroM3u = (function () {
             /* "Limpar catálogo" apaga as linhas e mantém favoritos e progresso: sem
                elas resta o id que a versão anterior daria a cada entrada. */
             entries.forEach(function (entry, position) {
-                if (current[entry.legacyId]) { return; }
-                moved[entry.legacyId] = { item: entry.item, previous: {
-                    id: entry.legacyId, name: entry.legacyName, contentType: entry.item.contentType,
-                    providerItemId: entry.item.locator.tvgId || String(position)
-                } };
+                [entry.legacyId, entry.formerId].forEach(function (id) {
+                    if (!id || current[id]) { return; }
+                    moved[id] = { item: entry.item, previous: {
+                        id: id, name: entry.legacyName, contentType: entry.item.contentType,
+                        providerItemId: entry.item.locator.tvgId || String(position)
+                    } };
+                });
             });
             return moved;
         }
@@ -274,11 +320,10 @@ var BuroM3u = (function () {
             });
         });
         entries.forEach(function (entry, position) {
-            var tvgId = entry.item.locator.tvgId;
-            keysFor(tvgId, entry.item.categoryId, entry.item.contentType, entry.item.name).forEach(function (key) {
+            entryKeys(entry, entry.item.name).forEach(function (key) {
                 if (wanted[key]) { wanted[key].byName.push(position); }
             });
-            keysFor(tvgId, entry.item.categoryId, entry.item.contentType, entry.legacyName).forEach(function (key) {
+            entryKeys(entry, entry.legacyName).forEach(function (key) {
                 var slot = wanted[key];
                 if (!slot) { return; }
                 if (slot.byLegacyName.length &&

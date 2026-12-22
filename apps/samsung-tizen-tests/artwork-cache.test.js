@@ -86,6 +86,7 @@ function makeWindow(options) {
                     toURI: function () { return 'file:///usb/capas/' + name; } };
             },
             listFiles: function (success) {
+                window.__listed = (window.__listed || 0) + 1;
                 success(Object.keys(files).map(function (name) {
                     return { name: name, fileSize: files[name].fileSize, isDirectory: false };
                 }));
@@ -241,6 +242,37 @@ process.stdout.write('Desligar preserva; apagar e uma acao a parte\n');
     cache.clear();
     check('apagar, quando pedido, remove os arquivos',
         cache.status().count === 0 && window.__deleted.indexOf('item-1.img') >= 0);
+    window.close();
+}());
+
+process.stdout.write('O pendrive pode chegar depois, sair e voltar\n');
+(function () {
+    var settings = { usb: false };
+    var window = makeWindow(settings);
+    var cache = window.BuroArtworkCache;
+    window.__files['item-1.img'] = { name: 'item-1.img', fileSize: 40000 };
+    settings.usb = true;
+    cache.storageChanged();
+    check('com a funcao desligada, ligar um pendrive nao liga nada', cache.status().enabled === false);
+    settings.usb = false;
+    cache.attach(256, function () {});
+    settings.usb = true;
+    cache.storageChanged();
+    check('um pendrive ligado depois do app passa a ser usado, com o limite escolhido',
+        cache.status().ready === true && cache.status().limitMb === 256 &&
+        cache.localUrl('item-1') === 'file:///usb/capas/item-1.img');
+    cache.storageChanged();
+    check('outro aviso com o mesmo pendrive nao rele a pasta', window.__listed === 1);
+    settings.usb = false;
+    cache.storageChanged();
+    check('sem ele a funcao continua ligada, sem pasta',
+        cache.status().enabled === true && cache.status().ready === false && cache.localUrl('item-1') === null);
+    settings.usb = true;
+    cache.storageChanged();
+    check('e ao voltar as capas voltam', cache.localUrl('item-1') !== null && window.__listed === 2);
+    check('o app avisa o cache a cada mudanca da USB',
+        /BuroUsb\.watch\(function \(mounted\) \{\s*BuroArtworkCache\.storageChanged\(\);/.test(
+            fs.readFileSync(path.join(APP_DIR, 'js', 'app.js'), 'utf8')));
     window.close();
 }());
 

@@ -53,6 +53,8 @@ var BuroArtworkCache = (function () {
 
     var state = {
         directory: null,
+        /* The volume that `directory` is on, already while it is being opened. */
+        volume: null,
         /* Nome de arquivo por id de título, do que já está no disco. */
         stored: {},
         bytes: 0,
@@ -165,6 +167,8 @@ var BuroArtworkCache = (function () {
     */
     function attach(limitMb, done) {
         var storages;
+        var label;
+        state.volume = null;
         state.limitMb = safeLimitMb(limitMb);
         state.enabled = true;
         state.paused = false;
@@ -179,8 +183,11 @@ var BuroArtworkCache = (function () {
             if (done) { done(false); }
             return;
         }
-        BuroUsb.resolveTarget(storages[0].label, FOLDER_NAME, function (root) {
+        label = storages[0].label;
+        state.volume = label;
+        BuroUsb.resolveTarget(label, FOLDER_NAME, function (root) {
             var directory = null;
+            if (state.volume !== label) { if (done) { done(false); } return; }
             try { directory = root.resolve(SUBFOLDER); }
             catch (notThere) { directory = null; }
             if (!directory) {
@@ -188,15 +195,28 @@ var BuroArtworkCache = (function () {
                 catch (unwritable) { directory = null; }
             }
             state.directory = directory;
-            if (directory) { indexExisting(directory); }
+            if (directory) { indexExisting(directory); } else { state.volume = null; }
             notify();
             pump();
             if (done) { done(Boolean(directory)); }
         }, function () {
             state.directory = null;
+            state.volume = null;
             notify();
             if (done) { done(false); }
         });
+    }
+
+    /* A volume came or went. Called for every notification of the platform, so
+       the folder is only read again when the one in use is no longer there. */
+    function storageChanged() {
+        var mounted;
+        if (!state.enabled) { return; }
+        mounted = BuroUsb.mountedStorages().map(function (storage) { return storage.label; });
+        if (state.volume && mounted.indexOf(state.volume) >= 0) { return; }
+        state.directory = null;
+        state.volume = null;
+        if (mounted.length) { attach(state.limitMb); }
     }
 
     /* Desliga sem apagar nada: quem desativa hoje pode reativar amanhã e
@@ -206,6 +226,7 @@ var BuroArtworkCache = (function () {
         state.generation += 1;
         state.active = 0;
         state.directory = null;
+        state.volume = null;
         state.queue = [];
         state.pending = {};
         state.paused = false;
@@ -463,6 +484,7 @@ var BuroArtworkCache = (function () {
 
     return {
         attach: attach,
+        storageChanged: storageChanged,
         detach: detach,
         remember: remember,
         fill: fill,

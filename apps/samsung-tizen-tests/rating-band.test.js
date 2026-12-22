@@ -3,13 +3,14 @@
 
   O usuario pediu a faixa: nota baixa em branco, nota alta em amarelo. O risco
   do porte nao e a cor — e a escala. Um provedor manda 0-5, outro manda 0-10, as
-  vezes na mesma conta, e um corte fixo em 4 marcaria como alta uma nota 4 de 10,
-  que e ruim.
+  vezes na mesma conta. A nota e posta em 0-10 ao entrar, porque o filtro, a
+  ordem e a cor a comparam como esta gravada.
 */
 'use strict';
 
 var fs = require('fs');
 var path = require('path');
+var vm = require('vm');
 
 var APP_DIR = path.resolve(__dirname, '..', 'samsung-tizen');
 var APP = fs.readFileSync(path.join(APP_DIR, 'js', 'app.js'), 'utf8');
@@ -44,20 +45,32 @@ if (typeof ratingIsHigh !== 'function') {
     process.exit(1);
 }
 
-process.stdout.write('A faixa vale nas duas escalas que os provedores mandam\n');
-check('numa escala de 5, quatro para cima acende',
-    ratingIsHigh(4) && ratingIsHigh(4.5) && ratingIsHigh(5));
-check('e abaixo de quatro nao',
-    !ratingIsHigh(3.9) && !ratingIsHigh(2.9) && !ratingIsHigh(1));
-/*
-  O caso que um corte fixo erraria. Com um `>= 4` cru, um 4 de 10 sairia dourado
-  ao lado de um 4.8 de 5 — duas notas muito diferentes com o mesmo destaque.
-  Comparar a fracao e o que separa as duas.
-*/
-check('numa escala de 10, seis e sete e meio continuam apagados',
-    !ratingIsHigh(6) && !ratingIsHigh(7.9));
-check('e oito para cima acende, que e a mesma fracao de quatro em cinco',
-    ratingIsHigh(8) && ratingIsHigh(9.4) && ratingIsHigh(10));
+/* O adapter de verdade, com uma resposta do provedor. */
+function storedRating(fields) {
+    var context = { console: console };
+    var stored;
+    vm.createContext(context);
+    ['domain.js', 'xtream.js'].forEach(function (name) {
+        vm.runInContext(fs.readFileSync(path.join(APP_DIR, 'js', name), 'utf8'), context);
+    });
+    fields.stream_id = 1;
+    fields.name = 'Filme';
+    context.BuroNetwork = { json: function (options, success) { success([fields]); return { abort: function () {} }; } };
+    context.BuroXtream.loadItems({ server: 'https://example.test', username: 'u', password: 'p' }, 'fonte', 'MOVIE',
+        { id: 'c', providerCategoryId: '1' }, function (items) { stored = items[0].rating; }, function () {});
+    return stored;
+}
+process.stdout.write('A nota entra sempre de 0 a 10\n');
+check('a nota de 0 a 10 vale quando vem', storedRating({ rating: '7.8', rating_5based: 3.9 }) === 7.8);
+check('so com a de 0 a 5, dobra', storedRating({ rating_5based: 4.5 }) === 9 &&
+    storedRating({ rating: '', rating_5based: '3' }) === 6 && storedRating({ rating: 0, rating_5based: 2 }) === 4);
+check('uma nota zero nao esconde a outra', storedRating({ rating: '6.1', rating_5based: 0 }) === 6.1);
+check('sem nota nenhuma nao ha nota', storedRating({ rating: 'N/A' }) === null && storedRating({}) === null);
+
+process.stdout.write('A faixa\n');
+check('abaixo de oito fica apagada, e isso inclui um quatro ou cinco de dez',
+    !ratingIsHigh(4) && !ratingIsHigh(5) && !ratingIsHigh(6) && !ratingIsHigh(7.9));
+check('de oito para cima acende', ratingIsHigh(8) && ratingIsHigh(9.4) && ratingIsHigh(10));
 
 process.stdout.write('Sem nota nao ha estrela para colorir\n');
 check('zero, nulo, vazio e texto nao acendem',

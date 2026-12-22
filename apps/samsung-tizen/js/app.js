@@ -4948,18 +4948,10 @@ var BuroApp = (function () {
         return item && item.contentType === 'LIVE' ? '' : escapeHtml('IPTV BURO');
     }
 
-    /*
-      A nota esta no alto da propria escala?
-
-      O provedor manda 0-5 numa lista e 0-10 noutra, as vezes na mesma conta. Um
-      corte fixo em 4 marcaria como alta uma nota 4 de 10, que e baixa. Comparar
-      a fracao resolve sem adivinhar: 4 de 5 e 8 de 10 dao a mesma fracao.
-    */
+    /* Every source stores its rating from 0 to 10: see itemFromRow in xtream.js. */
     function ratingIsHigh(value) {
         var numeric = Number(value);
-        var scale = numeric > 5 ? 10 : 5;
-        if (!isFinite(numeric) || numeric <= 0) { return false; }
-        return numeric / scale >= 0.8;
+        return isFinite(numeric) && numeric >= 8;
     }
 
     function playbackProgress(itemId) {
@@ -8483,27 +8475,28 @@ var BuroApp = (function () {
         }
 
         /* Sem fonte nao ha o que medir, mas as leituras locais continuam uteis. */
-        if (!source || source.type !== 'XTREAM') {
-            finish(localFindings(0, 'signed-out'), {});
-            return;
-        }
+        if (!source) { finish(localFindings(null, 'signed-out'), {}); return; }
 
         /* Sincrono e pode lancar: um cofre indisponivel nao pode derrubar o ecra. */
         try {
-            secret = BuroStorage.secureGet(source.id);
+            secret = source.type === 'XTREAM' ? BuroStorage.secureGet(source.id) : null;
         } catch (unavailable) {
             secret = null;
         }
-        if (!secret) { finish(localFindings(0, 'signed-out'), {}); return; }
-        measureDiagnostics(secret);
+        catalogueCount(source, function (itemCount) {
+            if (state.screen !== 'DIAGNOSTICS') { return; }
+            /* Only an Xtream server has an address that measures the line without
+               taking one of the connections of the account. */
+            if (secret) { measureDiagnostics(secret, itemCount); }
+            else { finish(localFindings(itemCount, null), {}); }
+        });
 
-        function measureDiagnostics(credentials) {
-            var probeUrl = BuroDiagnostics.probeUrl(credentials);
-            BuroDiagnostics.measureTransfer(probeUrl, function (transfer) {
+        function measureDiagnostics(credentials, itemCount) {
+            BuroDiagnostics.measureTransfer(BuroDiagnostics.probeUrl(credentials), function (transfer) {
                 var mbps = transfer
                     ? BuroDiagnostics.megabitsPerSecond(transfer.bytes, transfer.milliseconds)
                     : null;
-                BuroDiagnostics.measureLatency(probeUrl, BuroDiagnostics.PING_ATTEMPTS,
+                BuroDiagnostics.measureLatency(BuroDiagnostics.latencyUrl(credentials), BuroDiagnostics.PING_ATTEMPTS,
                     function (latency) {
                         var ping = BuroDiagnostics.median(latency.samples);
                         var loss = BuroDiagnostics.lossPercent(latency);
@@ -8527,10 +8520,11 @@ var BuroApp = (function () {
                                 id: 'loss',
                                 severity: BuroDiagnostics.lossVerdict(loss),
                                 detail: loss === null ? '\u2014'
-                                    : (Math.round(loss * 10) / 10) + '% de ' + latency.attempted
+                                    : t('diagnosticsLossDetail').replace('{percent}', String(Math.round(loss * 10) / 10))
+                                        .replace('{total}', String(latency.attempted))
                             }
                         ];
-                        finish(findings.concat(localFindings(catalogueCount(), null)), {
+                        finish(findings.concat(localFindings(itemCount, null)), {
                             quality: BuroDiagnostics.qualityCeiling(mbps)
                         });
                     });
@@ -8539,28 +8533,40 @@ var BuroApp = (function () {
     }
 
     /* Quantos itens a lista trouxe: uma ligacao perfeita com catalogo vazio ainda e um problema. */
-    function catalogueCount() {
-        return (state.channels && state.channels.length) || 0;
+    function catalogueCount(source, done) {
+        BuroStorage.countByIndex('items', 'bySource', source.id, function (count) {
+            done(count || !catalogueStillComing(source) ? count : null);
+        }, function () { done(null); });
+    }
+
+    /* A Stalker portal is read as its categories are opened. */
+    function catalogueStillComing(source) {
+        var status = catalogueSyncStatus(source);
+        return status ? status.total > 0 && status.state !== 'COMPLETE' && status.state !== 'ERROR' :
+            source.type === 'STALKER' && categoriesForSource(source.id).length > 0;
     }
 
     /*
       As leituras que nao precisam de rede.
 
       Feitas a parte porque funcionam sem internet nenhuma — que e exatamente
-      quando alguem abre este ecra.
+      quando alguem abre este ecra. `itemCount` null: the count is not known (yet),
+      and the line about the list is left out.
     */
     function localFindings(itemCount, catalogueOverride) {
         var link = BuroDiagnostics.linkKind();
         var findings = [];
 
-        findings.push({
-            id: 'catalogue',
-            severity: catalogueOverride === 'signed-out' ? 'WARNING'
-                : (itemCount <= 0 ? 'PROBLEM' : 'GOOD'),
-            detail: catalogueOverride === 'signed-out' ? '\u2014' : String(itemCount),
-            advice: catalogueOverride === 'signed-out' ? 'signed-out'
-                : (itemCount <= 0 ? 'empty' : null)
-        });
+        if (catalogueOverride === 'signed-out' || itemCount !== null) {
+            findings.push({
+                id: 'catalogue',
+                severity: catalogueOverride === 'signed-out' ? 'WARNING'
+                    : (itemCount <= 0 ? 'PROBLEM' : 'GOOD'),
+                detail: catalogueOverride === 'signed-out' ? '\u2014' : String(itemCount),
+                advice: catalogueOverride === 'signed-out' ? 'signed-out'
+                    : (itemCount <= 0 ? 'empty' : null)
+            });
+        }
         findings.push({
             id: 'link',
             /* Wi-Fi nao e defeito, mas e a explicacao mais comum para uma ligacao
@@ -13975,8 +13981,15 @@ var BuroApp = (function () {
         var identity = BuroDomain.contentIdentity(item);
         var candidate = isFinite(index) ? entries[index] : null;
         var moved;
-        if (candidate && (candidate.legacyId === item.id ||
-                BuroDomain.contentIdentity(candidate.item) === identity)) { return candidate; }
+        var exact = null;
+        if (candidate && (candidate.legacyId === item.id || candidate.item.id === item.id)) { return candidate; }
+        /* Copies of a channel share the identity, and only the id tells which. */
+        (entries || []).some(function (entry) {
+            if (entry.item.id === item.id) { exact = entry; return true; }
+            return false;
+        });
+        if (exact) { return exact; }
+        if (candidate && BuroDomain.contentIdentity(candidate.item) === identity) { return candidate; }
         candidate = null;
         (entries || []).some(function (entry) {
             if (BuroDomain.contentIdentity(entry.item) === identity) { candidate = entry; return true; }
@@ -14992,6 +15005,7 @@ var BuroApp = (function () {
         BuroCatalogueSync.watch(catalogueSyncChanged);
         if (BuroUsb.available()) {
             BuroUsb.watch(function (mounted) {
+                BuroArtworkCache.storageChanged();
                 if (!mounted.length) { showToast(t('usbRemoved'), true); }
                 /* A tela de detalhes precisa reavaliar se mostra "Baixar". */
                 if (state.ready) { render(); }

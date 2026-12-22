@@ -166,25 +166,33 @@ var BuroDiagnostics = (function () {
       stream consumiria uma das ligacoes simultaneas da conta e pararia a
       televisao do outro quarto.
     */
-    function probeUrl(secret) {
+    function probeUrl(secret) { return latencyUrl(secret) + '&action=get_vod_streams'; }
+
+    /* The account alone: a few hundred bytes, so the time is the round trip. */
+    function latencyUrl(secret) {
         return secret.server + '/player_api.php?username=' + encodeURIComponent(secret.username) +
-            '&password=' + encodeURIComponent(secret.password) + '&action=get_vod_streams';
+            '&password=' + encodeURIComponent(secret.password);
     }
 
     function measureTransfer(url, done) {
         var started = new Date().getTime();
+        var loaded = 0;
+        function reading(bytes) { done({ bytes: bytes, milliseconds: new Date().getTime() - started }); }
         BuroNetwork.request({
             url: url,
             method: 'GET',
             timeoutMs: BUDGET_MS,
             pinHost: true,
-            maxBytes: 40 * 1024 * 1024
+            maxBytes: 40 * 1024 * 1024,
+            onProgress: function (bytes) { loaded = bytes; }
         }, function (text) {
-            var took = new Date().getTime() - started;
-            /* O comprimento do texto e a melhor medida de bytes que o XHR da. */
-            done({ bytes: text ? text.length : 0, milliseconds: took });
-        }, function () {
-            done(null);
+            reading(loaded || (text ? text.length : 0));
+        }, function (error) {
+            /* A list longer than the budget was still read all that time, and one
+               over the limit arrived: both say how fast the line is. */
+            if (loaded && error && (error.code === 'NETWORK_TIMEOUT' || error.code === 'RESPONSE_TOO_LARGE')) {
+                reading(loaded);
+            } else { done(null); }
         });
     }
 
@@ -209,7 +217,7 @@ var BuroDiagnostics = (function () {
                 method: 'GET',
                 timeoutMs: 3000,
                 pinHost: true,
-                maxBytes: 4 * 1024 * 1024
+                maxBytes: 256 * 1024
             }, function () {
                 samples.push(new Date().getTime() - started);
                 next();
@@ -243,6 +251,7 @@ var BuroDiagnostics = (function () {
         linkKind: linkKind,
         network: network,
         probeUrl: probeUrl,
+        latencyUrl: latencyUrl,
         measureTransfer: measureTransfer,
         measureLatency: measureLatency,
         median: median,
