@@ -1,6 +1,7 @@
 -- IPTV BURO licence server — Cloudflare D1 schema.
 --
--- Apply with:  wrangler d1 execute iptvburo-licences --file=schema.sql --remote
+-- A new database only, then migrations-baseline.sql. An existing one takes the migrations instead.
+-- Apply with:  wrangler d1 execute iptvburo-licencas --file=schema.sql --remote
 --
 -- Design notes that matter for money and support:
 --
@@ -293,3 +294,68 @@ CREATE TABLE IF NOT EXISTS admin_mfa (
     enabled_at TEXT,
     updated_at TEXT NOT NULL
 );
+
+-- Pairing codes for sending a key or a title to a television. See migration 0009 and src/pairing.js.
+-- `code` is a hash and `payload` is ciphertext; a row lives five minutes.
+CREATE TABLE IF NOT EXISTS pairing_requests (
+    code          TEXT PRIMARY KEY,
+    kind          TEXT NOT NULL,
+    payload       TEXT,
+    payload_nonce TEXT,
+    attempts      INTEGER NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL,
+    expires_at    TEXT NOT NULL,
+    claimed_at    TEXT
+);
+CREATE INDEX IF NOT EXISTS pairing_requests_expiry ON pairing_requests (expires_at);
+
+-- What the panel sent to a device and whether it arrived. See migrations 0010 to 0012.
+CREATE TABLE IF NOT EXISTS device_provisioning (
+    device_id        TEXT PRIMARY KEY,
+    payload          TEXT NOT NULL,
+    payload_nonce    TEXT NOT NULL,
+    server_label     TEXT,
+    username_label   TEXT,
+    state            TEXT NOT NULL DEFAULT 'PENDING',
+    created_at       TEXT NOT NULL,
+    created_by       TEXT NOT NULL,
+    applied_at       TEXT,
+    attempts         INTEGER NOT NULL DEFAULT 0,
+    last_error       TEXT,
+    has_metadata_key INTEGER NOT NULL DEFAULT 0,
+    has_critics_key  INTEGER NOT NULL DEFAULT 0,
+    list_label       TEXT
+);
+CREATE INDEX IF NOT EXISTS device_provisioning_by_state ON device_provisioning (state, created_at);
+
+-- Sync between a household's devices. See migration 0014 and src/sync.js.
+CREATE TABLE IF NOT EXISTS sync_groups (
+    group_id   TEXT PRIMARY KEY,
+    revision   INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_members (
+    device_id TEXT PRIMARY KEY,
+    group_id  TEXT NOT NULL,
+    joined_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sync_members_by_group ON sync_members (group_id);
+
+CREATE TABLE IF NOT EXISTS sync_invites (
+    code_hash  TEXT PRIMARY KEY,
+    group_id   TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_records (
+    group_id      TEXT NOT NULL,
+    record_key    TEXT NOT NULL,
+    ciphertext    TEXT NOT NULL,
+    nonce         TEXT NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    deleted       INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
+    revision      INTEGER NOT NULL,
+    PRIMARY KEY (group_id, record_key)
+);
+CREATE INDEX IF NOT EXISTS sync_records_by_revision ON sync_records (group_id, revision);

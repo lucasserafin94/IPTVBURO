@@ -26,26 +26,6 @@ import {
 } from '../src/provisioning.js';
 
 const SCHEMA = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-/**
- * As migrações posteriores ao schema, nomeadas — e todas elas.
- *
- * Não é a pasta inteira: `schema.sql` já traz o estado atual das tabelas antigas,
- * e reaplicar as primeiras migrações falha com "duplicate column name". São só as
- * que vieram depois dele.
- *
- * Uma migração nova precisa ser acrescentada aqui. Foi o que faltou ao criar a
- * 0011: onze testes falharam por coluna inexistente, e o defeito estava no teste,
- * não no código que ele deveria proteger.
- */
-const MIGRATION = [
-  '0010_device_provisioning.sql',
-  '0011_provisioning_key_labels.sql',
-  '0012_provisioning_list_label.sql',
-  '0013_provisioning_proof_nonces.sql',
-]
-  .map((name) => readFileSync(new URL('../migrations/' + name, import.meta.url), 'utf8'))
-  .join('\n');
-
 class LocalD1Statement {
   constructor(database, sql) {
     this.statement = database.prepare(sql);
@@ -75,7 +55,6 @@ class LocalD1 {
   constructor() {
     this.database = new DatabaseSync(':memory:');
     this.database.exec(SCHEMA);
-    this.database.exec(MIGRATION);
   }
 
   prepare(sql) {

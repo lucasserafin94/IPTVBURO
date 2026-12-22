@@ -15,7 +15,6 @@ import worker from '../src/index.js';
 import { MAX_PUSH_RECORDS, normaliseCode } from '../src/sync.js';
 
 const SCHEMA = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-const MIGRATION = readFileSync(new URL('../migrations/0014_device_sync.sql', import.meta.url), 'utf8');
 
 class LocalD1Statement {
   constructor(database, sql) {
@@ -46,7 +45,6 @@ class LocalD1 {
   constructor() {
     this.database = new DatabaseSync(':memory:');
     this.database.exec(SCHEMA);
-    this.database.exec(MIGRATION);
   }
 
   prepare(sql) {

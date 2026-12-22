@@ -14,10 +14,6 @@ import worker from '../src/index.js';
 import { PAIRING_INTERNALS } from '../src/pairing.js';
 
 const SCHEMA = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-const PAIRING_MIGRATION = readFileSync(
-  new URL('../migrations/0009_device_pairing.sql', import.meta.url),
-  'utf8',
-);
 
 class LocalD1Statement {
   constructor(database, sql) {
@@ -48,7 +44,6 @@ class LocalD1 {
   constructor() {
     this.database = new DatabaseSync(':memory:');
     this.database.exec(SCHEMA);
-    this.database.exec(PAIRING_MIGRATION);
   }
 
   prepare(sql) {
