@@ -59,6 +59,11 @@ const COPY = {
     thanksUnverifiedBody:
       'Este endereço não contém uma sessão de pagamento válida para o dispositivo. Abrir esta '
       + 'página não ativa nem cobra nada.',
+    thanksReceived: 'Pagamento recebido',
+    thanksReceivedBody:
+      'Recebemos o seu pagamento, mas a licença deste dispositivo não mudou com ele — é provável que '
+      + 'já estivesse ativa. Não pague de novo: fale com o suporte e informe o código do dispositivo '
+      + 'para acertarmos o pagamento.',
     thanksRetry: 'Verificar novamente',
     thanksBack: 'Voltar ao início',
     missingDevice: 'Abra esta página pelo aplicativo ou leia o código QR da tela de ativação.',
@@ -171,6 +176,11 @@ const COPY = {
     thanksUnverifiedBody:
       'This address does not contain a valid payment session for the device. Opening this page '
       + 'does not activate or charge anything.',
+    thanksReceived: 'Payment received',
+    thanksReceivedBody:
+      'We received your payment, but it did not change this device’s licence — it was probably '
+      + 'already active. Do not pay again: contact support with the device code and we will put the '
+      + 'payment right.',
     thanksRetry: 'Check again',
     thanksBack: 'Back to home',
     missingDevice: 'Open this page from the app, or scan the QR code on the activation screen.',
@@ -283,6 +293,11 @@ const COPY = {
     thanksUnverifiedBody:
       'Diese Adresse enthält keine gültige Zahlungssitzung für das Gerät. Das Öffnen dieser Seite '
       + 'aktiviert nichts und löst keine Zahlung aus.',
+    thanksReceived: 'Zahlung eingegangen',
+    thanksReceivedBody:
+      'Ihre Zahlung ist eingegangen, hat aber die Lizenz dieses Geräts nicht verändert — vermutlich '
+      + 'war sie bereits aktiv. Zahlen Sie nicht noch einmal: Wenden Sie sich mit dem Gerätecode an '
+      + 'den Support, damit wir die Zahlung klären.',
     thanksRetry: 'Erneut prüfen',
     thanksBack: 'Zur Startseite',
     missingDevice: 'Öffnen Sie diese Seite aus der App oder scannen Sie den QR-Code.',
@@ -394,6 +409,11 @@ const COPY = {
     thanksUnverifiedBody:
       'Questo indirizzo non contiene una sessione di pagamento valida per il dispositivo. Aprire '
       + 'questa pagina non attiva e non addebita nulla.',
+    thanksReceived: 'Pagamento ricevuto',
+    thanksReceivedBody:
+      'Abbiamo ricevuto il pagamento, ma la licenza di questo dispositivo non è cambiata — '
+      + 'probabilmente era già attiva. Non pagare di nuovo: contatta l’assistenza indicando il codice '
+      + 'del dispositivo e sistemeremo il pagamento.',
     thanksRetry: 'Controlla di nuovo',
     thanksBack: 'Torna alla home',
     missingDevice: 'Apri questa pagina dall\'app o inquadra il codice QR.',
@@ -567,7 +587,10 @@ export function buyPage({ deviceId, device, language, price, currency }) {
 
   // An already-active device is told so rather than sold to again. Taking a second payment for
   // something the customer already owns is the fastest route to a chargeback.
-  const alreadyActive = device?.status === 'ACTIVE';
+  // One whose date has passed is not active, whatever the row still says until the app next asks.
+  const lapsed = device?.status === 'ACTIVE'
+    && Boolean(device.expires_at) && Date.parse(device.expires_at) <= Date.now();
+  const alreadyActive = device?.status === 'ACTIVE' && !lapsed;
 
   return shell(t.title, language, `
     <main class="page">
@@ -577,7 +600,7 @@ export function buyPage({ deviceId, device, language, price, currency }) {
           <h1>${escape(t.title)}</h1>
           <p class="lead">${escape(t.lead)}</p>
 
-          ${deviceSummary(t, language, deviceId, device?.status, device?.expires_at)}
+          ${deviceSummary(t, language, deviceId, lapsed ? 'EXPIRED' : device?.status, device?.expires_at)}
 
           ${alreadyActive ? `<p class="notice ok" role="status">${escape(t.activeAlready)}</p>` : `
             <div class="price-block">
@@ -619,10 +642,17 @@ export function thanksPage({
   const t = copyFor(language);
   const paid = state === 'paid';
   const processing = state === 'processing';
-  const title = paid ? t.thanks : processing ? t.thanksProcessing : t.thanksUnverified;
-  const body = paid ? t.thanksBody : processing ? t.thanksProcessingBody : t.thanksUnverifiedBody;
-  const symbol = paid ? '✓' : processing ? '…' : '!';
-  const tone = paid ? 'ok' : processing ? 'wait' : 'bad';
+  const received = state === 'received';
+  const title = paid ? t.thanks
+    : processing ? t.thanksProcessing
+    : received ? t.thanksReceived
+    : t.thanksUnverified;
+  const body = paid ? t.thanksBody
+    : processing ? t.thanksProcessingBody
+    : received ? t.thanksReceivedBody
+    : t.thanksUnverifiedBody;
+  const symbol = paid ? '✓' : processing || received ? '…' : '!';
+  const tone = paid ? 'ok' : processing || received ? 'wait' : 'bad';
   const actionUrl = processing && retryUrl ? retryUrl : `/?lang=${language}`;
   const actionLabel = processing ? t.thanksRetry : t.thanksBack;
   // The language links keep the session, so switching language while waiting still checks the

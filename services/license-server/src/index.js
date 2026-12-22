@@ -57,9 +57,11 @@ import {
   grantDevice,
   financialOverview,
   isAdmin,
+  licenceInForce,
   listAdminAudit,
   listKeys,
   listSecurityAlerts,
+  normaliseRedemptionKey,
   paidDevices,
   revokeDevice,
   restoreDevice,
@@ -69,6 +71,7 @@ import {
   recordSecurityAlert,
   searchDevices,
   summary,
+  transferLicence,
   updateDeviceSupport,
 } from './admin.js';
 import {
@@ -103,6 +106,15 @@ import {
 
 /** Seven free days. Matches LicensePolicy.TRIAL_DURATION in the client. */
 const TRIAL_DAYS = 7;
+
+/**
+ * Before this product existed no machine can have been seen, so an earlier date is a wrong clock.
+ *
+ * A television or a cheap box with a dead battery starts in January 2018 or 1970 and records that as
+ * its first run; believed, it arrived with its trial already over. The first public version is dated
+ * 31 July 2026; the two days before it are a margin for the test installs.
+ */
+const PRODUCT_FIRST_SEEN_MS = Date.parse('2026-07-29T00:00:00Z');
 
 /** Two years, as the product sells. Matches LicensePolicy.PAID_DURATION. */
 const PAID_DAYS = LICENSE_PRODUCT.grantDays;
@@ -252,6 +264,7 @@ export default {
         case '/admin/list':
         case '/admin/device':
         case '/admin/grant':
+        case '/admin/transfer':
         case '/admin/revoke':
         case '/admin/archive':
         case '/admin/restore':
@@ -452,13 +465,29 @@ async function handleAdmin(request, env, url) {
       const deviceId = validDeviceId(body.device);
       if (!deviceId) return json({ error: 'bad_device' }, 400);
       // Bounded: a typo in the days field should not create a licence outliving everyone involved.
-      const days = Math.max(1, Math.min(Number(body.days) || 30, 36_500));
-      await grantDevice(deviceId, days, String(body.note ?? '').slice(0, 200), env);
+      const days = Math.max(1, Math.min(Math.trunc(Number(body.days)) || 30, 3650));
+      const granted = await grantDevice(deviceId, days, String(body.note ?? '').slice(0, 200), env);
+      if (!granted.ok) return json({ error: granted.error }, granted.status);
       await recordAdminAudit(
         administrator.actor, 'DEVICE_GRANTED', deviceId, `${days}d: ${String(body.note ?? '').slice(0, 200)}`,
         request.cf?.country, env,
       );
-      return json({ ok: true, days });
+      return json({ ok: true, days, expiresAt: granted.expiresAt });
+    }
+
+    case '/admin/transfer': {
+      const body = await readJson(request);
+      const from = validDeviceId(body.from);
+      const to = validDeviceId(body.to);
+      if (!from || !to) return json({ error: 'bad_device' }, 400);
+      const note = String(body.note ?? '').slice(0, 150);
+      const moved = await transferLicence(from, to, note, env);
+      if (!moved.ok) return json({ error: moved.error }, moved.status);
+      await recordAdminAudit(
+        administrator.actor, 'LICENCE_TRANSFERRED', to, `from ${from}: ${note}`,
+        request.cf?.country, env,
+      );
+      return json({ ok: true, expiresAt: moved.expiresAt });
     }
 
     case '/admin/revoke': {
@@ -689,7 +718,7 @@ async function handleActivatePage(request, env) {
   const t = copyFor(language);
 
   const deviceId = validDeviceId(form.get('device'));
-  const keyCode = String(form.get('key') ?? '').trim().toUpperCase();
+  const keyCode = normaliseRedemptionKey(form.get('key'));
 
   if (!deviceId) {
     return html(activatePage({ deviceId: null, language, message: t.keyBadDevice }), 400);
@@ -828,7 +857,7 @@ async function handleCheckout(request, env) {
 
   // Checkout may be opened with a public code, but that code must already belong to a pinned app
   // identity. Otherwise a typo or guessed code could create a paid row nobody can prove ownership of.
-  const device = await env.DB.prepare('SELECT public_key FROM devices WHERE device_id = ?')
+  const device = await env.DB.prepare('SELECT * FROM devices WHERE device_id = ?')
     .bind(deviceId)
     .first();
   if (!device) return json({ error: 'not_registered' }, 404);
@@ -837,6 +866,12 @@ async function handleCheckout(request, env) {
   // Price and currency are server decisions. A hidden form field is still a customer-controlled
   // value, so changing the HTML cannot select a different regional price.
   const currency = currencyForCountry(request.cf?.country);
+
+  // The purchase page hides the button from a device that already has a licence, but a page left open
+  // from before the payment still has it. Pressing it charged the customer a second time.
+  if (licenceInForce(device, new Date())) {
+    return html(buyPage({ deviceId, device, language, currency, price: priceFor(currency) }), 409);
+  }
 
   const checkout = await createCheckoutSession(deviceId, currency, env, url.origin, language);
 
@@ -885,7 +920,13 @@ async function handleThanksPage(request, env) {
     ['PAID', 'PARTIALLY_REFUNDED'].includes(payment.status) &&
     device?.status === 'ACTIVE' &&
     device?.stripe_session_id === sessionId;
-  const state = isActivePurchase ? 'paid' : payment.status === 'PENDING' ? 'processing' : 'unverified';
+  // Paid, but the licence is not running on this payment: the webhook found the device already
+  // active, or it was paid twice. "Not confirmed, try again" is false, and invites a third payment.
+  const received = !isActivePurchase && ['PAID', 'PARTIALLY_REFUNDED'].includes(payment.status);
+  const state = isActivePurchase ? 'paid'
+    : received ? 'received'
+    : payment.status === 'PENDING' ? 'processing'
+    : 'unverified';
   const retryUrl =
     `/obrigado?device=${encodeURIComponent(deviceId)}`
     + `&session_id=${encodeURIComponent(sessionId)}`;
@@ -898,7 +939,7 @@ async function handleThanksPage(request, env) {
       expiresAt: isActivePurchase ? device.expires_at : null,
       retryUrl,
     }),
-    state === 'processing' ? 202 : state === 'paid' ? 200 : 409,
+    state === 'processing' ? 202 : state === 'paid' || state === 'received' ? 200 : 409,
   );
 }
 
@@ -1096,10 +1137,12 @@ async function handleRegister(request, env) {
   // A date in the future would postpone the trial's start, so it is ignored. A strict wire shape is
   // used before Date.parse: Java sends an ISO UTC Instant, while JavaScript also accepts surprising
   // inputs such as "0" as January 2000. Valid old markers remain valid indefinitely; forgetting one
-  // after a year would let a yearly reinstall buy another trial.
+  // after a year would let a yearly reinstall buy another trial. A date from before the product
+  // existed is a wrong clock rather than an old marker, and is ignored too.
   const claimedText = String(body.firstSeen ?? '');
   const claimed = UTC_INSTANT.test(claimedText) ? Date.parse(claimedText) : Number.NaN;
-  const usable = Number.isFinite(claimed) && claimed < now.getTime();
+  const usable = Number.isFinite(claimed)
+    && claimed >= PRODUCT_FIRST_SEEN_MS && claimed < now.getTime();
   const claimedFirstSeen = usable ? new Date(claimed) : now;
 
   // What the server itself remembers about this machine, which beats anything the client says.
@@ -1111,14 +1154,15 @@ async function handleRegister(request, env) {
   // here, in the server's own records, with the server's own dates.
   //
   // Only the earliest matters. A machine may hold several device rows over its life, and the first
-  // trial it ever started is the one that decides how much of the week is left.
+  // trial it ever started is the one that decides how much of the week is left. Rows an earlier
+  // version stored with an impossible date do not count: they would go on condemning the machine.
   const anchor = proof.installationId ?? null;
   const remembered = anchor
     ? await env.DB.prepare(
         `SELECT MIN(first_seen_at) AS earliest FROM devices
-         WHERE machine_anchor = ? AND device_id <> ?`,
+         WHERE machine_anchor = ? AND device_id <> ? AND first_seen_at >= ?`,
       )
-        .bind(anchor, proof.deviceId)
+        .bind(anchor, proof.deviceId, new Date(PRODUCT_FIRST_SEEN_MS).toISOString())
         .first()
     : null;
 
@@ -1195,7 +1239,7 @@ async function handleValidate(request, env) {
  */
 async function handleRedeem(request, env) {
   const body = await readJson(request);
-  const keyCode = String(body.key ?? '').trim().toUpperCase();
+  const keyCode = normaliseRedemptionKey(body.key);
   if (!keyCode) return json({ error: 'bad_request' }, 400);
 
   const now = new Date();
@@ -1234,7 +1278,7 @@ async function handleRedeem(request, env) {
  */
 async function handleKeyInfo(request, env) {
   const body = await readJson(request);
-  const keyCode = String(body.key ?? '').trim().toUpperCase();
+  const keyCode = normaliseRedemptionKey(body.key);
   if (!keyCode) return json({ error: 'bad_request' }, 400);
 
   const now = new Date();
@@ -1250,11 +1294,16 @@ async function handleKeyInfo(request, env) {
   if (!key) return json({ state: 'unknown' }, 404);
 
   const expired = key.valid_until && new Date(key.valid_until) < now;
-  const state = (() => {
+  const state = await (async () => {
+    // The distinction that matters to the person typing: their own key still works. Only while what
+    // it gave is still running, though: "yours" on a device that is blocked or has run out promised
+    // an activation that redeeming then refused.
+    if (key.redeemed_by === authorization.deviceId) {
+      return licenceInForce(authorization.device, now) ? 'yours' : 'expired';
+    }
     if (expired) return 'expired';
     if (!key.redeemed_by) return 'available';
-    // The distinction that matters to the person typing: their own key still works.
-    return key.redeemed_by === authorization.deviceId ? 'yours' : 'in_use';
+    return await movesToReinstall(key, authorization.device, env, now) ? 'yours' : 'in_use';
   })();
 
   return json({
@@ -1441,21 +1490,23 @@ async function handleGooglePlayPurchase(request, env) {
 
   const needsConsumption =
     inspected.consumptionState !== 'CONSUMPTION_STATE_CONSUMED';
-  if (needsConsumption) {
-    const consumed = await consumeGooglePlayPurchase(
-      authorization.purchaseToken,
-      inspected.accessToken,
-      env,
-    );
-    if (!consumed) return json({ error: 'google_consumption_pending' }, 503);
+  // The licence is already stored at this point. A failure to consume is between this server and
+  // Google, and the hourly reconciliation tries it again; answering it with an error told a customer
+  // who had just paid that the purchase had failed.
+  const consumed = !needsConsumption || await consumeGooglePlayPurchase(
+    authorization.purchaseToken,
+    inspected.accessToken,
+    env,
+  );
+  if (consumed) {
+    await env.DB.prepare(
+      `UPDATE google_play_purchases
+       SET acknowledgement_state = 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED', updated_at = ?
+       WHERE purchase_token_hash = ?`,
+    )
+      .bind(iso(new Date()), inspected.purchaseTokenHash)
+      .run();
   }
-  await env.DB.prepare(
-    `UPDATE google_play_purchases
-     SET acknowledgement_state = 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED', updated_at = ?
-     WHERE purchase_token_hash = ?`,
-  )
-    .bind(iso(new Date()), inspected.purchaseTokenHash)
-    .run();
 
   return await respondWithLicense(env, authorization.deviceId, authorization.nonce, now);
 }
@@ -1841,7 +1892,7 @@ async function redeemKey(deviceId, keyCode, env, now) {
   // The phone portal may redeem for a public code, but it may only mutate an identity the Windows
   // app already registered and pinned. It never creates a row or supplies a key of its own.
   const device = await env.DB.prepare(
-    'SELECT public_key, status, expires_at, note FROM devices WHERE device_id = ?',
+    'SELECT device_id, public_key, status, expires_at, note, machine_anchor FROM devices WHERE device_id = ?',
   )
     .bind(deviceId)
     .first();
@@ -1865,6 +1916,13 @@ async function redeemKey(deviceId, keyCode, env, now) {
   // no other device can ever take it. What changes is that the owner is no longer locked out of
   // the thing they own.
   if (key.redeemed_by && key.redeemed_by !== deviceId) {
+    // A reinstall on a television changes the device code, and then the owner is "somebody else".
+    // The key and the machine together say who they are, so what the key opened comes along.
+    if (await movesToReinstall(key, device, env, now)) {
+      const moved = await transferLicence(key.redeemed_by, deviceId, `key:${keyCode}`, env, now);
+      if (moved.ok) return { ok: true, transferred: true };
+      return { ok: false, error: 'redemption_conflict', status: 409 };
+    }
     return { ok: false, error: 'already_used', status: 409 };
   }
 
@@ -1874,11 +1932,11 @@ async function redeemKey(deviceId, keyCode, env, now) {
   // the device ACTIVE. A thirty-day key redeemed again on day twenty-nine was sixty days, and again
   // was ninety — for ever, from one key. And a device revoked by hand, or refunded, came straight
   // back to ACTIVE by typing the code it already had. The owner is still never told their own key
-  // is "used by someone else"; they are told what it already gave them.
+  // is "used by someone else"; they are told what it already gave them, or that it has run out.
   if (key.redeemed_by === deviceId) {
-    return device.status === 'ACTIVE'
+    return licenceInForce(device, now)
       ? { ok: true, alreadyRedeemed: true }
-      : { ok: false, error: 'already_used', status: 409 };
+      : { ok: false, error: 'key_expired', status: 410 };
   }
   if (key.valid_until && new Date(key.valid_until) < now) {
     return { ok: false, error: 'key_expired', status: 410 };
@@ -1975,6 +2033,24 @@ async function redeemKey(deviceId, keyCode, env, now) {
   }
 
   return { ok: true };
+}
+
+/**
+ * Whether a key spent on another device code belongs to this same machine, reinstalled.
+ *
+ * Both halves are needed. The anchor alone is reported by the client and repeats across cheap
+ * boxes; the key alone would let anyone who saw it take the licence. The old code must still hold a
+ * licence in force, and this one must not have been blocked or refunded: typing a key is no way
+ * around either.
+ */
+async function movesToReinstall(key, device, env, now) {
+  if (!device.machine_anchor || ['REVOKED', 'REFUNDED'].includes(device.status)) return false;
+  const owner = await env.DB.prepare(
+    'SELECT status, expires_at, machine_anchor FROM devices WHERE device_id = ?',
+  )
+    .bind(key.redeemed_by)
+    .first();
+  return owner?.machine_anchor === device.machine_anchor && licenceInForce(owner, now);
 }
 
 /** Validates derivation and possession before the first key is pinned. */
@@ -2418,6 +2494,9 @@ async function processCheckoutPayment(event, env, now) {
   const paidAtText = iso(paidAt);
   const nowText = iso(now);
   const expiresAt = iso(addDays(paidAt, PAID_DAYS));
+  const before = await env.DB.prepare('SELECT * FROM devices WHERE device_id = ?')
+    .bind(deviceId)
+    .first();
 
   const results = await env.DB.batch([
     env.DB.prepare(
@@ -2459,8 +2538,10 @@ async function processCheckoutPayment(event, env, now) {
       paymentIntentId,
     ),
     env.DB.prepare(
+      // Time a key or the administrator already gave is the customer's: paying must not shorten it.
       `UPDATE devices
-       SET status = 'ACTIVE', purchased_at = ?, expires_at = ?,
+       SET status = 'ACTIVE', purchased_at = ?,
+           expires_at = CASE WHEN status = 'ACTIVE' AND expires_at > ? THEN expires_at ELSE ? END,
            stripe_session_id = ?, google_purchase_token_hash = NULL, updated_at = ?
        WHERE device_id = ? AND public_key IS NOT NULL
          AND EXISTS (
@@ -2469,6 +2550,7 @@ async function processCheckoutPayment(event, env, now) {
          AND (purchased_at IS NULL OR ? > purchased_at)`,
     ).bind(
       paidAtText,
+      expiresAt,
       expiresAt,
       sessionId,
       nowText,
@@ -2488,6 +2570,22 @@ async function processCheckoutPayment(event, env, now) {
 
   const paymentRecorded = statementChanges(results?.[1]) > 0;
   const entitlementChanged = statementChanges(results?.[2]) > 0;
+  // Money came in and the licence is not running on it. Nobody finds out from a webhook that
+  // answered 200: without this the customer has to write in before anyone looks.
+  if (paymentRecorded && !entitlementChanged) {
+    await recordSecurityAlert(
+      deviceId, 'PAYMENT_NOT_APPLIED', 'CRITICAL',
+      `Pagamento recebido sem alterar a licença: ${sessionId}`, env,
+    );
+  } else if (
+    paymentRecorded && licenceInForce(before, now)
+    && (before.stripe_session_id || before.google_purchase_token_hash)
+  ) {
+    await recordSecurityAlert(
+      deviceId, 'DUPLICATE_PAYMENT', 'CRITICAL',
+      `Novo pagamento em um aparelho que já tinha uma compra em vigor: ${sessionId}`, env,
+    );
+  }
   return json({
     received: true,
     activated: entitlementChanged,
@@ -2540,6 +2638,80 @@ function paymentMatches(payment, expected) {
   );
 }
 
+/**
+ * When this device's licence should end counting only the payments that still stand.
+ *
+ * Replays its history in order: a purchase runs two years from its date, and a key or a manual grant
+ * adds to what is in force. The device row holds only the result, so once one of two payments is
+ * reversed there is no other way to tell what the remaining one, and any days added, still give.
+ *
+ * @param without the Checkout Session being reversed
+ * @returns {{expiresAt: Date, payment: object} | null} null when no other payment is in force
+ */
+async function entitlementWithout(env, deviceId, without, now) {
+  // A licence moved from an older code brings its payments and keys along, but not its events.
+  const codes = `(device_id = ? OR device_id IN (
+    SELECT device_id FROM devices WHERE archived_note = 'transferred to ' || ?))`;
+  const [payments, keys, grants] = await Promise.all([
+    env.DB.prepare(
+      `SELECT * FROM payments
+       WHERE device_id = ? AND checkout_session_id <> ? AND paid_at IS NOT NULL
+         AND status IN ('PAID', 'PARTIALLY_REFUNDED')`,
+    ).bind(deviceId, without ?? '').all(),
+    env.DB.prepare(
+      'SELECT grant_days, redeemed_at FROM redemption_keys WHERE redeemed_by = ? AND redeemed_at IS NOT NULL',
+    ).bind(deviceId).all(),
+    env.DB.prepare(
+      `SELECT detail, created_at FROM events WHERE kind = 'granted' AND ${codes}`,
+    ).bind(deviceId, deviceId).all(),
+  ]);
+  const standing = (payments?.results ?? [])
+    .filter((payment) => addDays(new Date(payment.paid_at), PAID_DAYS) > now)
+    .sort((left, right) => left.paid_at.localeCompare(right.paid_at));
+  if (standing.length === 0) return null;
+
+  const steps = [
+    ...(payments?.results ?? []).map((payment) => ({ at: Date.parse(payment.paid_at), paid: true })),
+    ...(keys?.results ?? []).map((key) => ({
+      at: Date.parse(key.redeemed_at), days: Number(key.grant_days),
+    })),
+    ...(grants?.results ?? []).map((grant) => ({
+      at: Date.parse(grant.created_at), days: Number(/^(\d+)d:/.exec(grant.detail ?? '')?.[1]),
+    })),
+  ].filter((step) => Number.isFinite(step.at) && (step.paid || step.days > 0))
+    .sort((left, right) => left.at - right.at);
+  let end = 0;
+  for (const step of steps) {
+    end = step.paid
+      ? Math.max(end, addDays(new Date(step.at), PAID_DAYS).getTime())
+      : addDays(new Date(Math.max(end, step.at)), step.days).getTime();
+  }
+  return { expiresAt: new Date(end), payment: standing.at(-1) };
+}
+
+/**
+ * Moves an active device from a payment that is being reversed to another that still stands.
+ *
+ * Two payments for one device is one too many, and refunding one of them is how that is put right.
+ * It used to block the device, although the other payment was still good. Only an ACTIVE device
+ * moves: one blocked by hand stays blocked. Never extends what the device has.
+ */
+function relinkStatement(env, deviceId, sessionId, remaining, nowText, condition = '', bindings = []) {
+  const expiresAt = iso(remaining.expiresAt);
+  return env.DB.prepare(
+    `UPDATE devices
+     SET stripe_session_id = ?, purchased_at = ?,
+         expires_at = CASE WHEN expires_at < ? THEN expires_at ELSE ? END, updated_at = ?
+     WHERE device_id = ? AND stripe_session_id = ? AND status = 'ACTIVE'
+       AND EXISTS (SELECT 1 FROM payments
+         WHERE checkout_session_id = ? AND status IN ('PAID', 'PARTIALLY_REFUNDED'))
+       ${condition}`,
+  ).bind(
+    remaining.payment.checkout_session_id, remaining.payment.paid_at, expiresAt, expiresAt, nowText,
+    deviceId, sessionId, remaining.payment.checkout_session_id, ...bindings,
+  );
+}
+
 async function processChargeRefund(event, env, now) {
   const charge = event.data.object;
   const chargeId = stripeObjectId(charge.id);
@@ -2586,6 +2758,7 @@ async function processChargeRefund(event, env, now) {
   const fullRefund = charge.refunded === true && refundedAmount === chargeAmount;
   const nextStatus = fullRefund ? 'REFUNDED' : 'PARTIALLY_REFUNDED';
   const nowText = iso(now);
+  let revocationIndex = -1;
   const statements = [
     env.DB.prepare(
       `UPDATE payments
@@ -2603,6 +2776,14 @@ async function processChargeRefund(event, env, now) {
   ];
 
   if (fullRefund) {
+    // Before the revocation: once moved, the device no longer carries the refunded session.
+    const remaining = await entitlementWithout(env, payment.device_id, payment.checkout_session_id, now);
+    if (remaining) {
+      statements.unshift(relinkStatement(
+        env, payment.device_id, payment.checkout_session_id, remaining, nowText,
+      ));
+    }
+    revocationIndex = statements.length;
     statements.push(
       env.DB.prepare(
         `UPDATE devices
@@ -2629,7 +2810,7 @@ async function processChargeRefund(event, env, now) {
     ),
   );
   const results = await env.DB.batch(statements);
-  const revoked = fullRefund && statementChanges(results?.[1]) > 0;
+  const revoked = fullRefund && statementChanges(results?.[revocationIndex]) > 0;
   return json({ received: true, revoked });
 }
 
@@ -2683,7 +2864,21 @@ async function processChargeDisputeCreated(event, env, now) {
   const openedAtText = iso(
     stripeEventTime({ created: dispute.created }, stripeEventTime(event, now)),
   );
+  // First, so the disputed session is no longer the device's by the time anything is suspended. Not
+  // for a dispute that Stripe already reported as settled: events can arrive out of order.
+  const settled = "('won', 'warning_closed', 'prevented')";
+  const remaining = ['won', 'warning_closed', 'prevented'].includes(disputeStatus)
+    ? null
+    : await entitlementWithout(env, payment.device_id, payment.checkout_session_id, now);
+  const relink = remaining
+    ? [relinkStatement(
+        env, payment.device_id, payment.checkout_session_id, remaining, nowText,
+        `AND NOT EXISTS (SELECT 1 FROM payment_disputes WHERE dispute_id = ? AND status IN ${settled})`,
+        [disputeId],
+      )]
+    : [];
   const results = await env.DB.batch([
+    ...relink,
     env.DB.prepare(
       `INSERT INTO payment_disputes (
          dispute_id, checkout_session_id, charge_id, amount_minor, currency, status,
@@ -2769,7 +2964,32 @@ async function processChargeDisputeCreated(event, env, now) {
     ).bind(payment.device_id, disputeId, nowText, disputeId),
     finishStripeEventStatement(env, event.id, 'PROCESSED', 'payment_disputed', now),
   ]);
-  return json({ received: true, revoked: statementChanges(results?.[2]) > 0 });
+  return json({ received: true, revoked: statementChanges(results?.[relink.length + 2]) > 0 });
+}
+
+/**
+ * Gives back what a dispute took from a device that stayed active on something else meanwhile.
+ *
+ * While the dispute was open the device ran on another payment, or on days the administrator gave.
+ * Once this payment stands again, so does its term. Nothing changes for a device blocked by hand
+ * since the payment, and nothing is ever shortened.
+ */
+async function returnDisputedTerm(env, payment, now) {
+  const entitled = await entitlementWithout(env, payment.device_id, null, now);
+  if (!entitled) return;
+  await env.DB.prepare(
+    `UPDATE devices
+     SET stripe_session_id = ?, purchased_at = ?, expires_at = ?, updated_at = ?
+     WHERE device_id = ? AND status = 'ACTIVE' AND expires_at < ?
+       AND EXISTS (SELECT 1 FROM payments
+         WHERE checkout_session_id = ? AND status IN ('PAID', 'PARTIALLY_REFUNDED'))
+       AND NOT EXISTS (SELECT 1 FROM events
+         WHERE device_id = ? AND kind = 'revoked' AND created_at >= ?)`,
+  ).bind(
+    entitled.payment.checkout_session_id, entitled.payment.paid_at, iso(entitled.expiresAt), iso(now),
+    payment.device_id, iso(entitled.expiresAt),
+    payment.checkout_session_id, payment.device_id, payment.paid_at ?? '',
+  ).run();
 }
 
 async function processChargeDisputeClosed(event, env, now) {
@@ -2920,6 +3140,7 @@ async function processChargeDisputeClosed(event, env, now) {
   ]);
 
   const entitlementChanged = statementChanges(results?.[2]) > 0;
+  if (!entitlementChanged) await returnDisputedTerm(env, payment, now);
   const device = entitlementChanged
     ? await env.DB.prepare('SELECT status FROM devices WHERE device_id = ?')
         .bind(payment.device_id)
@@ -3082,10 +3303,14 @@ async function expireIfDue(env, device, now) {
     device.status === 'ACTIVE' && device.expires_at && new Date(device.expires_at) < now;
 
   if (isTrialOver || isPaidOver) {
-    await env.DB.prepare("UPDATE devices SET status = 'EXPIRED', updated_at = ? WHERE device_id = ?")
-      .bind(iso(now), device.device_id)
+    // Only if the row is still the one that ran out. A payment landing between the read and this
+    // write was overwritten, and the customer who had just paid was told the licence had expired.
+    await env.DB.prepare(
+      `UPDATE devices SET status = 'EXPIRED', updated_at = ?
+       WHERE device_id = ? AND status = ? AND trial_ends_at = ? AND COALESCE(expires_at, '') = ?`,
+    )
+      .bind(iso(now), device.device_id, device.status, device.trial_ends_at, device.expires_at ?? '')
       .run();
-    device.status = 'EXPIRED';
   }
 }
 

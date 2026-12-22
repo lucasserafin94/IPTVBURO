@@ -132,8 +132,13 @@ test('a manual grant extends a future expiry instead of shortening it', async ()
       const statement = {
         args: [],
         bind(...args) { this.args = args; return this; },
-        async first() { return { expires_at: futureExpiry }; },
-        async run() { writes.push({ sql, args: this.args }); },
+        async first() {
+          return { public_key: 'fixture', status: 'ACTIVE', expires_at: futureExpiry };
+        },
+        async run() {
+          writes.push({ sql, args: this.args });
+          return { meta: { changes: 1 } };
+        },
       };
       return statement;
     },
@@ -141,10 +146,10 @@ test('a manual grant extends a future expiry instead of shortening it', async ()
 
   await grantDevice('FP86-XARB-9JZW', 30, 'support extension', { DB: database });
 
-  const deviceWrite = writes.find(({ sql }) => sql.includes('INSERT INTO devices'));
+  const deviceWrite = writes.find(({ sql }) => sql.includes('UPDATE devices'));
   assert.ok(deviceWrite, 'the device must be updated');
   assert.equal(
-    deviceWrite.args[4],
+    deviceWrite.args[0],
     new Date(Date.parse(futureExpiry) + 30 * 86400000).toISOString(),
     'the new days should start after the time already owned',
   );

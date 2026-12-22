@@ -758,7 +758,7 @@ function mockGooglePlay(t, env, accountId, play) {
     if (target === 'https://oauth2.googleapis.com/token') {
       return Response.json({ access_token: 'worker-integration-access-token' });
     }
-    if (target.endsWith(':consume')) return new Response('', { status: 200 });
+    if (target.endsWith(':consume')) return new Response('', { status: play.consumeStatus ?? 200 });
     return Response.json({
       productLineItem: [{
         productId: env.GOOGLE_PLAY_PRODUCT_ID,
@@ -804,6 +804,32 @@ test('the hourly Google Play check neither undoes a revocation nor takes back ad
     await revokeDevice(DEVICE_A, 'abuse', env);
     await hourly();
     assert.equal(device().status, 'REVOKED', 'the hourly check reactivated a revoked device');
+  } finally {
+    env.DB.close();
+  }
+});
+
+test('a paid Play purchase is delivered even when Google fails to consume it, and retried later', async (t) => {
+  const env = environment();
+  const accountId = 'd'.repeat(64);
+  const play = { state: 'PURCHASED', consumeStatus: 500 };
+  mockGooglePlay(t, env, accountId, play);
+  const ledger = () => row(env, 'SELECT acknowledgement_state FROM google_play_purchases').acknowledgement_state;
+  try {
+    await registerDevice(env, deviceIdentityA);
+    const response = await worker.fetch(
+      postJson('/v1/google-play/purchase', await googlePlayProofBody(
+        deviceIdentityA, 'opaque-play-token-consume-fails-0001', accountId,
+      )),
+      env,
+    );
+    assert.equal(response.status, 200);
+    assert.ok((await response.json()).payload, 'the customer who paid gets the licence');
+    assert.notEqual(ledger(), 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED');
+
+    play.consumeStatus = 200;
+    await reconcileGooglePlayPurchases(env, 50, new Date('2026-08-11T00:00:00Z'));
+    assert.equal(ledger(), 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED');
   } finally {
     env.DB.close();
   }
@@ -2190,6 +2216,7 @@ test('every admin data route refuses an unauthenticated caller', async () => {
   try {
     const paths = [
       '/admin/summary', '/admin/search', '/admin/list', '/admin/device',
+      '/admin/grant', '/admin/transfer', '/admin/revoke',
       '/admin/archive', '/admin/restore', '/admin/keys', '/admin/support',
       '/admin/finance', '/admin/alerts', '/admin/alerts/resolve', '/admin/audit',
       '/admin/export', '/admin/backup',
@@ -2367,6 +2394,10 @@ test('key info tells the owner the key is theirs', async () => {
   const env = environment();
   try {
     await registerDevice(env, deviceIdentityA);
+    env.DB.prepare(
+      `UPDATE devices SET status = 'ACTIVE', expires_at = '2099-01-01T00:00:00Z'
+       WHERE device_id = '${DEVICE_A}'`,
+    ).run();
     env.DB.prepare(
       `INSERT INTO redemption_keys (key_code, grant_days, redeemed_by, created_at)
        VALUES ('IS-MINE', 30, '${DEVICE_A}', '2026-08-08T12:00:00Z')`,

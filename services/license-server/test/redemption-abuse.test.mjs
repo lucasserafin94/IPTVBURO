@@ -215,8 +215,8 @@ test('redeeming your own key again does not undo a revocation', async () => {
   env.DB.exec(`UPDATE devices SET status = 'REVOKED' WHERE device_id = '${owner.deviceId}'`);
 
   const again = await redeem(env, owner, 'CCCC-DDDD');
-  assert.equal(again.status, 409);
-  assert.equal((await again.json()).error, 'already_used');
+  assert.equal(again.status, 410);
+  assert.equal((await again.json()).error, 'key_expired');
   assert.equal(device(env, owner.deviceId).status, 'REVOKED');
 });
 

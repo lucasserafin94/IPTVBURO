@@ -202,6 +202,12 @@ export async function searchDevices(query, env) {
  *
  * The note is required by convention rather than by the schema — a grant without a reason is one
  * nobody can explain later — and the caller's interface asks for it.
+ *
+ * Only a device the app has already registered can be granted. Creating the row here made a typo
+ * into a licence nobody holds, and made a correct code that had not reached the server yet
+ * impossible to register: the app cannot pin its key onto a row that is already worth something.
+ *
+ * @returns {{ok: true, expiresAt: string}} or {{ok: false, error: string, status: number}}
  */
 export async function grantDevice(deviceId, days, note, env) {
   const now = new Date();
@@ -210,47 +216,209 @@ export async function grantDevice(deviceId, days, note, env) {
     throw new RangeError('grant days must be between 1 and 3650');
   }
 
-  // "Give more time" must never shorten time the customer already owns. Extend from a future
-  // expiry when one exists; otherwise start from now. The lookup is only an admin convenience —
-  // payment/redeem paths use their own atomic rules.
-  const existing = await env.DB.prepare('SELECT expires_at FROM devices WHERE device_id = ?')
+  const existing = await env.DB.prepare(
+    `SELECT device_id, public_key, status, expires_at, stripe_session_id, google_purchase_token_hash
+     FROM devices WHERE device_id = ?`,
+  )
     .bind(deviceId)
     .first();
-  const existingExpiry = Date.parse(existing?.expires_at ?? '');
-  const startsAt = Number.isFinite(existingExpiry) && existingExpiry > now.getTime()
-    ? existingExpiry
-    : now.getTime();
-  const expiresAt = new Date(startsAt + safeDays * 86400000);
+  if (!existing) return { ok: false, error: 'not_registered', status: 404 };
+  if (!existing.public_key) return { ok: false, error: 'identity_upgrade_required', status: 409 };
 
-  await env.DB.prepare(
-    `INSERT INTO devices (device_id, status, first_seen_at, trial_ends_at, purchased_at, expires_at, note, updated_at)
-     VALUES (?, 'ACTIVE', ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(device_id) DO UPDATE SET
+  // "Give more time" must never shorten time the customer already owns, so a term in force is
+  // extended. So is one that was only blocked by hand: this is also how a mistaken block is undone,
+  // and starting again from today would take two paid years for the few days typed here.
+  //
+  // A term whose money went back is not owned any more. Its date stays in the row after a refund,
+  // and extending it gave a refunded customer the whole two years for a week's goodwill.
+  const existingExpiry = Date.parse(existing.expires_at ?? '');
+  const inTerm = Number.isFinite(existingExpiry) && existingExpiry > now.getTime();
+  const purchase = await purchaseStanding(existing, env);
+  const extending = inTerm
+    && (existing.status === 'ACTIVE' || (existing.status === 'REVOKED' && purchase === 'GOOD'));
+  const startsAt = extending ? existingExpiry : now.getTime();
+  const expiresAt = new Date(startsAt + safeDays * 86400000).toISOString();
+  // The purchase stays linked to the device while its term is being extended, or while a dispute
+  // over it is still open: refunds, disputes and Play cancellations find the device by that link.
+  const keepPurchase = extending || purchase === 'DISPUTED' ? 1 : 0;
+
+  const updated = await env.DB.prepare(
+    `UPDATE devices SET
        status = 'ACTIVE',
-       expires_at = excluded.expires_at,
-       stripe_session_id = NULL,
-       google_purchase_token_hash = NULL,
+       expires_at = ?,
+       stripe_session_id = CASE WHEN ? = 1 THEN stripe_session_id ELSE NULL END,
+       google_purchase_token_hash = CASE WHEN ? = 1 THEN google_purchase_token_hash ELSE NULL END,
        archived_at = NULL,
        archived_note = NULL,
-       note = excluded.note,
-       updated_at = excluded.updated_at`,
+       note = ?,
+       updated_at = ?
+     WHERE device_id = ? AND public_key IS NOT NULL
+       AND status = ? AND COALESCE(expires_at, '') = ?`,
   )
     .bind(
-      deviceId,
-      now.toISOString(),
-      now.toISOString(),
-      now.toISOString(),
-      expiresAt.toISOString(),
+      expiresAt,
+      keepPurchase,
+      keepPurchase,
       note || 'manual grant',
       now.toISOString(),
+      deviceId,
+      existing.status,
+      existing.expires_at ?? '',
     )
     .run();
+  // A payment or a refund landed between the read and the write. Nothing was granted, so nothing
+  // is recorded, and the administrator is told to try again on the device as it is now.
+  if (Number(updated?.meta?.changes ?? 0) === 0) {
+    return { ok: false, error: 'device_changed', status: 409 };
+  }
 
   await env.DB.prepare(
     'INSERT INTO events (device_id, kind, detail, created_at) VALUES (?, ?, ?, ?)',
   )
     .bind(deviceId, 'granted', `${safeDays}d: ${note || ''}`.slice(0, 200), now.toISOString())
     .run();
+  return { ok: true, expiresAt };
+}
+
+/**
+ * Whether the purchase behind a device still stands: GOOD, DISPUTED or REVERSED.
+ *
+ * GOOD also covers a device that never had one — time from a key or a grant has no money to go back.
+ */
+async function purchaseStanding(device, env) {
+  if (device.stripe_session_id) {
+    const payment = await env.DB.prepare('SELECT status FROM payments WHERE checkout_session_id = ?')
+      .bind(device.stripe_session_id)
+      .first();
+    if (payment?.status === 'DISPUTED') return 'DISPUTED';
+    return payment?.status === 'REFUNDED' ? 'REVERSED' : 'GOOD';
+  }
+  if (device.google_purchase_token_hash) {
+    const purchase = await env.DB.prepare(
+      'SELECT status FROM google_play_purchases WHERE purchase_token_hash = ?',
+    )
+      .bind(device.google_purchase_token_hash)
+      .first();
+    return ['REFUNDED', 'CANCELLED'].includes(purchase?.status) ? 'REVERSED' : 'GOOD';
+  }
+  // A Play refund clears the link and leaves REVOKED, which then looks just like a block made by
+  // hand, and so does a device whose licence moved to another code. The history tells them apart:
+  // what last decided this device's term was the reversal, or the transfer.
+  const last = await env.DB.prepare(
+    `SELECT kind FROM events
+     WHERE device_id = ? AND kind IN (
+       'google_play_refunded', 'google_play_cancelled', 'google_play_purchased',
+       'purchased', 'redeemed', 'granted', 'transferred_in', 'transferred_out'
+     )
+     ORDER BY created_at DESC, id DESC LIMIT 1`,
+  )
+    .bind(device.device_id)
+    .first();
+  return ['google_play_refunded', 'google_play_cancelled', 'transferred_out'].includes(last?.kind)
+    ? 'REVERSED'
+    : 'GOOD';
+}
+
+/** Whether a device's licence — not its trial — is in force at this moment. */
+export function licenceInForce(device, now) {
+  if (device?.status !== 'ACTIVE') return false;
+  return !device.expires_at || Date.parse(device.expires_at) > now.getTime();
+}
+
+/**
+ * Moves a licence from one device code to another, and retires the code it came from.
+ *
+ * A reinstall gives the same television a new code, and everything the customer owned stays with
+ * the old one. Two callers: a customer typing their own key again on the same machine, and the
+ * administrator, who also covers card and Play purchases and machines whose anchor changed.
+ *
+ * Never called from registration. The machine anchor is reported by the client and is not unique on
+ * cheap TV boxes, so moving on a match alone would let one box take another customer's licence.
+ *
+ * Only a licence in force moves: a refunded, blocked or expired one must not come back to life under
+ * a new code. The payments and keys move with it, so a later refund still finds the device it paid
+ * for. An unfinished Checkout stays: the webhook matches it against the code written in Stripe.
+ *
+ * @returns {{ok: true, expiresAt: string|null}} or {{ok: false, error: string, status: number}}
+ */
+export async function transferLicence(fromId, toId, reason, env, now = new Date()) {
+  if (fromId === toId) return { ok: false, error: 'same_device', status: 400 };
+  const [from, to] = await Promise.all([fromId, toId].map((id) =>
+    env.DB.prepare('SELECT * FROM devices WHERE device_id = ?').bind(id).first()));
+  if (!from || !to) return { ok: false, error: 'not_registered', status: 404 };
+  if (!to.public_key) return { ok: false, error: 'identity_upgrade_required', status: 409 };
+  if (!licenceInForce(from, now)) return { ok: false, error: 'nothing_to_transfer', status: 409 };
+
+  const timestamp = now.toISOString();
+  // The new code may already hold time of its own. The later date wins: a transfer never takes any.
+  const toInForce = licenceInForce(to, now);
+  const expiresAt = !from.expires_at || (toInForce && !to.expires_at)
+    ? null
+    : toInForce && Date.parse(to.expires_at) > Date.parse(from.expires_at)
+      ? to.expires_at
+      : from.expires_at;
+  // One purchase at a time is linked to a device. Its own, when it has one in force.
+  const linked = toInForce && (to.stripe_session_id || to.google_purchase_token_hash) ? to : from;
+  const purchasedAt = [from.purchased_at, toInForce ? to.purchased_at : null]
+    .filter(Boolean).sort().at(-1) ?? null;
+  const retiredNote = `transferred to ${toId}`;
+  // Retiring the old row comes first and only if neither row moved since it was read. Everything
+  // after it applies only if it did, so a purchase or a refund landing in between cancels the whole.
+  const retired = `EXISTS (SELECT 1 FROM devices
+      WHERE device_id = ? AND archived_at = ? AND archived_note = ?)`;
+  const retiredBindings = [fromId, timestamp, retiredNote];
+
+  const results = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE devices SET status = 'REVOKED', stripe_session_id = NULL,
+         google_purchase_token_hash = NULL, archived_at = ?, archived_note = ?, updated_at = ?
+       WHERE device_id = ? AND status = ? AND COALESCE(expires_at, '') = ? AND updated_at = ?
+         AND EXISTS (SELECT 1 FROM devices
+           WHERE device_id = ? AND public_key = ? AND status = ?
+             AND COALESCE(expires_at, '') = ? AND updated_at = ?)`,
+    ).bind(
+      timestamp, retiredNote, timestamp,
+      fromId, from.status, from.expires_at ?? '', from.updated_at,
+      toId, to.public_key, to.status, to.expires_at ?? '', to.updated_at,
+    ),
+    env.DB.prepare(
+      `UPDATE devices SET status = 'ACTIVE', expires_at = ?, purchased_at = ?,
+         stripe_session_id = ?, google_purchase_token_hash = ?, note = ?,
+         display_name = COALESCE(display_name, ?), customer_name = COALESCE(customer_name, ?),
+         customer_email = COALESCE(customer_email, ?), order_reference = COALESCE(order_reference, ?),
+         support_note = COALESCE(support_note, ?),
+         archived_at = NULL, archived_note = NULL, updated_at = ?
+       WHERE device_id = ? AND ${retired}`,
+    ).bind(
+      expiresAt, purchasedAt, linked.stripe_session_id, linked.google_purchase_token_hash,
+      `transferred from ${fromId}`,
+      from.display_name, from.customer_name, from.customer_email, from.order_reference,
+      from.support_note, timestamp, toId, ...retiredBindings,
+    ),
+    env.DB.prepare(
+      `UPDATE redemption_keys SET redeemed_by = ? WHERE redeemed_by = ? AND ${retired}`,
+    ).bind(toId, fromId, ...retiredBindings),
+    env.DB.prepare(
+      `UPDATE payments SET device_id = ?, updated_at = ?
+       WHERE device_id = ? AND status <> 'PENDING' AND ${retired}`,
+    ).bind(toId, timestamp, fromId, ...retiredBindings),
+    env.DB.prepare(
+      `UPDATE google_play_purchases SET device_id = ?, updated_at = ?
+       WHERE device_id = ? AND ${retired}`,
+    ).bind(toId, timestamp, fromId, ...retiredBindings),
+    ...[[fromId, 'transferred_out', toId], [toId, 'transferred_in', fromId]].map(
+      ([deviceId, kind, other]) => env.DB.prepare(
+        `INSERT INTO events (device_id, kind, detail, created_at)
+         SELECT ?, ?, ?, ? WHERE ${retired}`,
+      ).bind(
+        deviceId, kind, `${other}: ${reason || ''}`.slice(0, 200), timestamp, ...retiredBindings,
+      ),
+    ),
+  ]);
+  if (Number(results?.[0]?.meta?.changes ?? 0) === 0) {
+    return { ok: false, error: 'device_changed', status: 409 };
+  }
+  return { ok: true, expiresAt };
 }
 
 /**
@@ -370,7 +538,7 @@ export async function createKeys(count, days, note, env) {
  * @returns true when a key was cancelled, false when it did not exist or had already been used
  */
 export async function cancelKey(keyCode, env) {
-  const code = String(keyCode ?? '').trim().toUpperCase();
+  const code = normaliseRedemptionKey(keyCode);
   if (!code) return false;
 
   const result = await env.DB.prepare(
@@ -673,9 +841,24 @@ function supportEmail(value) {
 /**
  * No 0/O and no 1/I: these get written down and read back, and those are the pairs people confuse.
  */
+const KEY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
 function randomKey() {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   const bytes = crypto.getRandomValues(new Uint8Array(8));
-  const body = Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join('');
+  const body = Array.from(bytes, (byte) => KEY_ALPHABET[byte % KEY_ALPHABET.length]).join('');
   return `${body.slice(0, 4)}-${body.slice(4, 8)}`;
+}
+
+/**
+ * A redemption key as it is stored, from however it was typed.
+ *
+ * On a television remote the dash is on another keyboard page, so people type the eight characters
+ * together or with a space. Anything that is not a key of this shape keeps its own text.
+ */
+export function normaliseRedemptionKey(value) {
+  const text = String(value ?? '').trim().toUpperCase();
+  const body = text.replace(/[\s\-\u2010-\u2015]/g, '');
+  return body.length === 8 && [...body].every((character) => KEY_ALPHABET.includes(character))
+    ? `${body.slice(0, 4)}-${body.slice(4)}`
+    : text;
 }

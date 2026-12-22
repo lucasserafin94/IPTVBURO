@@ -199,10 +199,11 @@ test('a machine seen longer ago than the trial gets none of it', async () => {
   assert.ok(Date.parse(row.trial_ends_at) < Date.now(), 'the trial should already be over');
 });
 
-test('a valid old marker is not forgotten after one year', async () => {
+test('a valid old marker is never forgotten', async () => {
   const env = environment();
   const who = await identity('38383838-3838-4383-8383-383838383838');
-  const oldInstall = '2025-01-02T03:04:05.000Z';
+  // The oldest date a real marker can hold: the first installs of the product.
+  const oldInstall = '2026-07-30T03:04:05.000Z';
 
   await worker.fetch(post(await registerBody(who, oldInstall)), env);
 
