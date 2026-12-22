@@ -1079,7 +1079,10 @@ export function adminPage() {
   function eventLabel(value) {
     return {
       registered: 'Registrado', validated: 'Validado', purchased: 'Pagamento',
-      google_play_purchased: 'Google Play', redeemed: 'Código usado', granted: 'Liberado',
+      google_play_purchased: 'Google Play', google_play_refunded: 'Google Play reembolsado',
+      google_play_cancelled: 'Google Play cancelado',
+      google_play_not_applied: 'Google Play encerrado sem alterar a licença',
+      redeemed: 'Código usado', granted: 'Liberado',
       revoked: 'Bloqueado', refunded: 'Reembolsado', archived: 'Apagado da lista',
       restored: 'Restaurado', identity_adopted: 'Identidade atualizada',
       transferred_out: 'Licença transferida para outro código', transferred_in: 'Licença recebida de outro código',

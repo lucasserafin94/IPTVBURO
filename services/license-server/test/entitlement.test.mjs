@@ -7,9 +7,11 @@
  */
 
 import { strict as assert } from 'node:assert';
+import { generateKeyPairSync } from 'node:crypto';
 import { test } from 'node:test';
 import { grantDevice, normaliseRedemptionKey, revokeDevice, transferLicence } from '../src/admin.js';
-import worker from '../src/index.js';
+import { purchaseTokenHash, sealGooglePurchaseToken } from '../src/google-play.js';
+import worker, { reconcileGooglePlayPurchases } from '../src/index.js';
 import {
   addKey, DAY, device, dispute, environment, events, form, identity, licence, pay, post, proofBody,
   refund, register,
@@ -30,6 +32,31 @@ async function registered(installationId = MACHINE) {
   await register(env, who);
   return { env, who };
 }
+
+/** The settings Play checks need, with keys made for the run. */
+const playEnvironment = () => ({
+  GOOGLE_TOKEN_ENCRYPTION_KEY: Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64'),
+  GOOGLE_PLAY_PACKAGE_NAME: 'com.lucasserafin94.iptvburo',
+  GOOGLE_PLAY_PRODUCT_ID: 'iptvburo_730_days',
+  GOOGLE_PLAY_PURCHASE_OPTION_ID: 'buy-730-days',
+  GOOGLE_PLAY_ACCEPT_TEST_PURCHASES: 'false',
+  GOOGLE_SERVICE_ACCOUNT_EMAIL: 'fixture@example.iam.gserviceaccount.com',
+  GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY: generateKeyPairSync('rsa', { modulusLength: 2048 })
+    .privateKey.export({ type: 'pkcs8', format: 'pem' }),
+});
+
+/** Google saying the same [state] about every purchase. */
+const googleAnswers = (t, state) => t.mock.method(globalThis, 'fetch', async (url) =>
+  Response.json(String(url) === 'https://oauth2.googleapis.com/token'
+    ? { access_token: 'fixture-access-token-with-safe-length' }
+    : {
+      productLineItem: [{
+        productId: 'iptvburo_730_days',
+        productOfferDetails: { purchaseOptionId: 'buy-730-days', quantity: 1, refundableQuantity: 1 },
+      }],
+      purchaseStateContext: { purchaseState: state },
+      obfuscatedExternalAccountId: 'a'.repeat(64),
+    }));
 
 /* ---- a reinstall changes the device code ---- */
 
@@ -107,6 +134,79 @@ test('a transfer keeps the later date and gives up when a device changed meanwhi
   assert.equal(daysLeft(device(env, from.deviceId)), 5);
 });
 
+test('refunding a payment moved onto a device with an older one leaves only the older', async () => {
+  const { env, who: from } = await registered();
+  const to = await identity(OTHER_MACHINE);
+  await register(env, to);
+  await pay(env, to.deviceId, 'older', Date.now() - 600 * DAY);
+  await pay(env, from.deviceId, 'newer');
+  assert.equal((await transferLicence(from.deviceId, to.deviceId, '', env)).ok, true);
+  assert.equal(daysLeft(device(env, to.deviceId)), 730);
+
+  assert.equal((await dispute(env, 'newer', 'created', 'needs_response')).revoked, false);
+  assert.equal(daysLeft(device(env, to.deviceId)), 130);
+  await dispute(env, 'newer', 'closed', 'won');
+  assert.equal(daysLeft(device(env, to.deviceId)), 730);
+
+  assert.equal((await refund(env, 'newer')).revoked, false);
+  assert.equal(device(env, to.deviceId).status, 'ACTIVE');
+  assert.equal(daysLeft(device(env, to.deviceId)), 130);
+  assert.equal((await refund(env, 'older')).revoked, true);
+});
+
+test('a refund after a transfer between a card and a Play purchase leaves the other', async (t) => {
+  const playDevice = async (env, installationId, token, completedAt) => {
+    const who = await identity(installationId);
+    await register(env, who);
+    const expiresAt = new Date(completedAt + 730 * DAY).toISOString();
+    const completed = new Date(completedAt).toISOString();
+    env.DB.exec(
+      `INSERT INTO google_play_purchases (purchase_token_hash, token_ciphertext, device_id, product_id,
+         purchase_option_id, obfuscated_account_id, status, acknowledgement_state,
+         purchase_completed_at, expires_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'p', 'o', ?, 'PURCHASED', 'A', ?, ?, ?, ?)`,
+      await purchaseTokenHash(token), await sealGooglePurchaseToken(token, env.GOOGLE_TOKEN_ENCRYPTION_KEY),
+      who.deviceId, 'a'.repeat(64), completed, expiresAt, completed, completed,
+    );
+    env.DB.exec(
+      `UPDATE devices SET status = 'ACTIVE', purchased_at = ?, expires_at = ?,
+         google_purchase_token_hash = ? WHERE device_id = ?`,
+      completed, expiresAt, await purchaseTokenHash(token), who.deviceId,
+    );
+    return who;
+  };
+
+  // The card gave the longer term: giving it back leaves the Play purchase.
+  const first = await registered();
+  const env = first.env;
+  Object.assign(env, playEnvironment());
+  await pay(env, first.who.deviceId, 'card');
+  const onPlay = await playDevice(env, OTHER_MACHINE, 'opaque-play-token-older-0001', Date.now() - 600 * DAY);
+  await transferLicence(first.who.deviceId, onPlay.deviceId, '', env);
+  assert.equal((await refund(env, 'card')).revoked, false);
+  let row = device(env, onPlay.deviceId);
+  assert.equal(row.status, 'ACTIVE');
+  assert.equal(daysLeft(row), 130);
+  assert.equal(row.google_purchase_token_hash, await purchaseTokenHash('opaque-play-token-older-0001'));
+
+  // And the other way round.
+  const newerPlay = await playDevice(
+    env, '71717171-7171-4171-8171-717171717171', 'opaque-play-token-newer-0002', Date.now() - DAY,
+  );
+  const onCard = await identity('81818181-8181-4181-8181-818181818181');
+  await register(env, onCard);
+  await pay(env, onCard.deviceId, 'older', Date.now() - 600 * DAY);
+  await transferLicence(newerPlay.deviceId, onCard.deviceId, '', env);
+  assert.equal(daysLeft(device(env, onCard.deviceId)), 729);
+  googleAnswers(t, 'CANCELLED');
+  await reconcileGooglePlayPurchases(env);
+  row = device(env, onCard.deviceId);
+  assert.equal(row.status, 'ACTIVE');
+  assert.equal(row.stripe_session_id, 'cs_older');
+  assert.equal(daysLeft(row), 130);
+  assert.equal(device(env, onPlay.deviceId).status, 'REVOKED', 'nothing else was paid for there');
+});
+
 /* ---- manual grants ---- */
 
 test('extra days keep the purchase linked, so a refund still ends the licence', async () => {
@@ -168,6 +268,85 @@ test('days given while a dispute is open do not cost the term when it is won', a
   assert.ok(daysLeft(row) >= 730, `the paid term must be back, got ${daysLeft(row)}`);
 });
 
+test('winning a dispute returns the term after the days given meanwhile ran out', async () => {
+  const { env, who } = await registered();
+  await pay(env, who.deviceId, 'bought');
+  await dispute(env, 'bought', 'created', 'needs_response');
+  await grantDevice(who.deviceId, 15, 'while we wait', env);
+  env.DB.exec("UPDATE devices SET expires_at = '2026-08-02T00:00:00.000Z' WHERE device_id = ?", who.deviceId);
+  const asked = await worker.fetch(post('/v1/validate', await proofBody(who, 'validate')), env);
+  assert.equal((await licence(asked)).state, 'EXPIRED');
+
+  assert.equal((await dispute(env, 'bought', 'closed', 'won')).restored, true);
+  const row = device(env, who.deviceId);
+  assert.equal(row.status, 'ACTIVE');
+  assert.ok(daysLeft(row) >= 730, `the paid term must be back, got ${daysLeft(row)}`);
+});
+
+test('winning a dispute returns the term after the payment used meanwhile was refunded', async () => {
+  const { env, who } = await registered();
+  await pay(env, who.deviceId, 'first', Date.now() - 100 * DAY);
+  await pay(env, who.deviceId, 'second');
+  await dispute(env, 'second', 'created', 'needs_response');
+  assert.equal((await refund(env, 'first')).revoked, true);
+  assert.equal((await dispute(env, 'second', 'closed', 'won')).restored, true);
+  assert.equal(device(env, who.deviceId).status, 'ACTIVE');
+  assert.equal(daysLeft(device(env, who.deviceId)), 730);
+});
+
+test('a lost dispute, or a manual block, still ends the licence for good', async () => {
+  const { env, who } = await registered();
+  await pay(env, who.deviceId, 'bought');
+  await dispute(env, 'bought', 'created', 'needs_response');
+  await grantDevice(who.deviceId, 15, 'while we wait', env);
+  assert.equal((await dispute(env, 'bought', 'closed', 'lost')).restored, false);
+  assert.equal(daysLeft(device(env, who.deviceId)), 15);
+
+  const other = await identity(OTHER_MACHINE);
+  await register(env, other);
+  await pay(env, other.deviceId, 'blocked');
+  await dispute(env, 'blocked', 'created', 'needs_response');
+  await revokeDevice(other.deviceId, 'abuse', env);
+  assert.equal((await dispute(env, 'blocked', 'closed', 'won')).restored, false);
+  assert.equal(device(env, other.deviceId).status, 'REVOKED');
+});
+
+test('the term a won dispute returns is stored together with the processed event', async () => {
+  const { env, who } = await registered();
+  await pay(env, who.deviceId, 'bought');
+  await dispute(env, 'bought', 'created', 'needs_response');
+  await grantDevice(who.deviceId, 15, 'while we wait', env);
+  // A write of its own could fail after the event was marked processed, and Stripe would not retry.
+  env.DB.beforeWrite = (sql) => {
+    if (/UPDATE devices/.test(sql)) throw new Error('D1_ERROR');
+  };
+  await dispute(env, 'bought', 'closed', 'won');
+  assert.ok(daysLeft(device(env, who.deviceId)) >= 730);
+});
+
+test('a Play purchase that never completed does not cost a key its term', async (t) => {
+  const { env, who } = await registered();
+  Object.assign(env, playEnvironment());
+  const token = 'opaque-play-token-pending-0003';
+  env.DB.exec(
+    `INSERT INTO google_play_purchases (purchase_token_hash, token_ciphertext, device_id, product_id,
+       purchase_option_id, obfuscated_account_id, status, acknowledgement_state, created_at, updated_at)
+     VALUES (?, ?, ?, 'p', 'o', ?, 'PENDING', 'A', ?, ?)`,
+    await purchaseTokenHash(token), await sealGooglePurchaseToken(token, env.GOOGLE_TOKEN_ENCRYPTION_KEY),
+    who.deviceId, 'a'.repeat(64), new Date().toISOString(), new Date().toISOString(),
+  );
+  addKey(env, 'AAAA-BBBB', 730);
+  await redeem(env, who, 'AAAA-BBBB');
+  googleAnswers(t, 'CANCELLED');
+  assert.deepEqual(await reconcileGooglePlayPurchases(env), { checked: 1, changed: 1 });
+  assert.equal(device(env, who.deviceId).status, 'ACTIVE');
+  assert.equal(events(env, who.deviceId).at(-1), 'google_play_not_applied');
+
+  await revokeDevice(who.deviceId, 'wrong customer', env);
+  await grantDevice(who.deviceId, 1, 'undo', env);
+  assert.equal(daysLeft(device(env, who.deviceId)), 731);
+});
+
 test('granting a code the server has never seen changes nothing and says so', async () => {
   const env = environment();
   const who = await identity(MACHINE);
@@ -212,6 +391,25 @@ test('refunding one of two payments leaves the device running on the other', asy
 
   assert.equal((await refund(env, 'first')).revoked, true);
   assert.equal(device(env, who.deviceId).status, 'REFUNDED');
+});
+
+test('days given before two reinstalls survive the refund of a duplicate payment', async () => {
+  const { env, who: first } = await registered();
+  await pay(env, first.deviceId, 'first', Date.now() - 10 * DAY);
+  await grantDevice(first.deviceId, 30, 'extra', env);
+  const second = await identity(MACHINE);
+  await register(env, second);
+  await transferLicence(first.deviceId, second.deviceId, '', env, new Date(Date.now() + 1));
+  const third = await identity(MACHINE);
+  await register(env, third);
+  await transferLicence(second.deviceId, third.deviceId, '', env, new Date(Date.now() + 2));
+  // Days given to a retired code afterwards are not part of what moved.
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await grantDevice(first.deviceId, 90, 'goodwill', env);
+
+  await pay(env, third.deviceId, 'second');
+  await refund(env, 'second');
+  assert.equal(daysLeft(device(env, third.deviceId)), 750);
 });
 
 test('refunding one of two payments does not lift a manual block', async () => {

@@ -1625,28 +1625,44 @@ async function cancelGooglePlayEntitlement(
       null,
       timestamp,
     ),
+    ...await googlePlayReversalStatements(
+      env, deviceId, inspected.purchaseTokenHash, eventKind, now,
+    ),
+  ]);
+}
+
+/**
+ * What a cancelled or refunded Play purchase does to the device it was for.
+ *
+ * Only a device running on that purchase is touched, and one with another purchase still standing
+ * moves to it. A purchase the device was not running on, such as a pending one that never completed,
+ * is recorded under its own kind: [purchaseStanding] in admin.js reads the others as "the time in
+ * this row was given back".
+ */
+async function googlePlayReversalStatements(env, deviceId, tokenHash, eventKind, now) {
+  const timestamp = iso(now);
+  const remaining = await entitlementWithout(env, deviceId, tokenHash, now);
+  return [
+    // First, while the device still carries the purchase.
+    env.DB.prepare(
+      `INSERT INTO events (device_id, kind, detail, created_at)
+       SELECT ?, CASE WHEN EXISTS (
+         SELECT 1 FROM devices WHERE device_id = ? AND google_purchase_token_hash = ?
+       ) THEN ? ELSE 'google_play_not_applied' END, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM events
+         WHERE device_id = ? AND kind IN (?, 'google_play_not_applied') AND detail = ?
+       )`,
+    ).bind(
+      deviceId, deviceId, tokenHash, eventKind, tokenHash, timestamp, deviceId, eventKind, tokenHash,
+    ),
+    ...(remaining ? [relinkStatement(env, deviceId, tokenHash, remaining, timestamp)] : []),
     env.DB.prepare(
       `UPDATE devices
        SET status = 'REVOKED', google_purchase_token_hash = NULL, updated_at = ?
        WHERE device_id = ? AND google_purchase_token_hash = ?`,
-    ).bind(timestamp, deviceId, inspected.purchaseTokenHash),
-    env.DB.prepare(
-      `INSERT INTO events (device_id, kind, detail, created_at)
-       SELECT ?, ?, ?, ?
-       WHERE NOT EXISTS (
-         SELECT 1 FROM events
-         WHERE device_id = ? AND kind = ? AND detail = ?
-       )`,
-    ).bind(
-      deviceId,
-      eventKind,
-      inspected.purchaseTokenHash,
-      timestamp,
-      deviceId,
-      eventKind,
-      inspected.purchaseTokenHash,
-    ),
-  ]);
+    ).bind(timestamp, deviceId, tokenHash),
+  ];
 }
 
 /**
@@ -1764,25 +1780,8 @@ async function revokePersistedGooglePurchase(env, purchase, state, timestamp) {
        SET status = ?, last_checked_at = ?, updated_at = ?
        WHERE purchase_token_hash = ?`,
     ).bind(status, timestamp, timestamp, purchase.purchase_token_hash),
-    env.DB.prepare(
-      `UPDATE devices
-       SET status = 'REVOKED', google_purchase_token_hash = NULL, updated_at = ?
-       WHERE device_id = ? AND google_purchase_token_hash = ?`,
-    ).bind(timestamp, purchase.device_id, purchase.purchase_token_hash),
-    env.DB.prepare(
-      `INSERT INTO events (device_id, kind, detail, created_at)
-       SELECT ?, ?, ?, ?
-       WHERE NOT EXISTS (
-         SELECT 1 FROM events WHERE device_id = ? AND kind = ? AND detail = ?
-       )`,
-    ).bind(
-      purchase.device_id,
-      eventKind,
-      purchase.purchase_token_hash,
-      timestamp,
-      purchase.device_id,
-      eventKind,
-      purchase.purchase_token_hash,
+    ...await googlePlayReversalStatements(
+      env, purchase.device_id, purchase.purchase_token_hash, eventKind, new Date(timestamp),
     ),
   ]);
 }
@@ -2671,39 +2670,53 @@ function paymentMatches(payment, expected) {
 }
 
 /**
- * When this device's licence should end counting only the payments that still stand.
+ * When this device's licence should end counting only the purchases that still stand.
  *
  * Replays its history in order: a purchase runs two years from its date, and a key or a manual grant
  * adds to what is in force. The device row holds only the result, so once one of two payments is
  * reversed there is no other way to tell what the remaining one, and any days added, still give.
  *
- * @param without the Checkout Session being reversed
- * @returns {{expiresAt: Date, payment: object} | null} null when no other payment is in force
+ * @param without the Checkout Session, or Play purchase hash, being reversed
+ * @param reinstated a disputed Checkout Session about to stand again
+ * @returns {{expiresAt: Date, purchase: object} | null} null when no other purchase is in force
  */
-async function entitlementWithout(env, deviceId, without, now) {
-  // A licence moved from an older code brings its payments and keys along, but not its events.
-  const codes = `(device_id = ? OR device_id IN (
-    SELECT device_id FROM devices WHERE archived_note = 'transferred to ' || ?))`;
-  const [payments, keys, grants] = await Promise.all([
+async function entitlementWithout(env, deviceId, without, now, reinstated = null) {
+  const [purchases, keys, grants] = await Promise.all([
     env.DB.prepare(
-      `SELECT * FROM payments
+      `SELECT checkout_session_id, NULL AS purchase_token_hash, paid_at FROM payments
        WHERE device_id = ? AND checkout_session_id <> ? AND paid_at IS NOT NULL
-         AND status IN ('PAID', 'PARTIALLY_REFUNDED')`,
-    ).bind(deviceId, without ?? '').all(),
+         AND (status IN ('PAID', 'PARTIALLY_REFUNDED') OR checkout_session_id = ?)
+       UNION ALL
+       SELECT NULL, purchase_token_hash, purchase_completed_at FROM google_play_purchases
+       WHERE device_id = ? AND purchase_token_hash <> ? AND purchase_completed_at IS NOT NULL
+         AND status = 'PURCHASED'`,
+    ).bind(deviceId, without ?? '', reinstated ?? '', deviceId, without ?? '').all(),
     env.DB.prepare(
       'SELECT grant_days, redeemed_at FROM redemption_keys WHERE redeemed_by = ? AND redeemed_at IS NOT NULL',
     ).bind(deviceId).all(),
+    // A licence moved from an older code brings its purchases and keys along, but not its events, so
+    // each transfer is followed back. Only up to the transfer: days given to a retired code since
+    // then belong to that code. The detail starts with the 14 characters of the other code.
     env.DB.prepare(
-      `SELECT detail, created_at FROM events WHERE kind = 'granted' AND ${codes}`,
-    ).bind(deviceId, deviceId).all(),
+      `WITH RECURSIVE codes(device_id, until) AS (
+         SELECT ?, '9999'
+         UNION
+         SELECT substr(events.detail, 1, 14), events.created_at
+         FROM events JOIN codes ON events.device_id = codes.device_id
+         WHERE events.kind = 'transferred_in' AND events.created_at <= codes.until
+       )
+       SELECT DISTINCT events.id, events.detail, events.created_at
+       FROM events JOIN codes ON events.device_id = codes.device_id
+       WHERE events.kind = 'granted' AND events.created_at <= codes.until`,
+    ).bind(deviceId).all(),
   ]);
-  const standing = (payments?.results ?? [])
-    .filter((payment) => addDays(new Date(payment.paid_at), PAID_DAYS) > now)
+  const standing = (purchases?.results ?? [])
+    .filter((purchase) => addDays(new Date(purchase.paid_at), PAID_DAYS) > now)
     .sort((left, right) => left.paid_at.localeCompare(right.paid_at));
   if (standing.length === 0) return null;
 
   const steps = [
-    ...(payments?.results ?? []).map((payment) => ({ at: Date.parse(payment.paid_at), paid: true })),
+    ...(purchases?.results ?? []).map((purchase) => ({ at: Date.parse(purchase.paid_at), paid: true })),
     ...(keys?.results ?? []).map((key) => ({
       at: Date.parse(key.redeemed_at), days: Number(key.grant_days),
     })),
@@ -2718,29 +2731,36 @@ async function entitlementWithout(env, deviceId, without, now) {
       ? Math.max(end, addDays(new Date(step.at), PAID_DAYS).getTime())
       : addDays(new Date(Math.max(end, step.at)), step.days).getTime();
   }
-  return { expiresAt: new Date(end), payment: standing.at(-1) };
+  return { expiresAt: new Date(end), purchase: standing.at(-1) };
 }
 
+/** Whether a purchase returned by [entitlementWithout] still stands when the write happens. */
+const PURCHASE_STANDS = `(EXISTS (SELECT 1 FROM payments
+         WHERE checkout_session_id = ? AND status IN ('PAID', 'PARTIALLY_REFUNDED'))
+       OR EXISTS (SELECT 1 FROM google_play_purchases
+         WHERE purchase_token_hash = ? AND status = 'PURCHASED'))`;
+
 /**
- * Moves an active device from a payment that is being reversed to another that still stands.
+ * Moves an active device from a purchase that is being reversed to another that still stands.
  *
  * Two payments for one device is one too many, and refunding one of them is how that is put right.
  * It used to block the device, although the other payment was still good. Only an ACTIVE device
  * moves: one blocked by hand stays blocked. Never extends what the device has.
  */
-function relinkStatement(env, deviceId, sessionId, remaining, nowText, condition = '', bindings = []) {
+function relinkStatement(env, deviceId, reversed, remaining, nowText, condition = '', bindings = []) {
   const expiresAt = iso(remaining.expiresAt);
+  const { checkout_session_id: sessionId, purchase_token_hash: tokenHash, paid_at: paidAt } =
+    remaining.purchase;
   return env.DB.prepare(
     `UPDATE devices
-     SET stripe_session_id = ?, purchased_at = ?,
+     SET stripe_session_id = ?, google_purchase_token_hash = ?, purchased_at = ?,
          expires_at = CASE WHEN expires_at < ? THEN expires_at ELSE ? END, updated_at = ?
-     WHERE device_id = ? AND stripe_session_id = ? AND status = 'ACTIVE'
-       AND EXISTS (SELECT 1 FROM payments
-         WHERE checkout_session_id = ? AND status IN ('PAID', 'PARTIALLY_REFUNDED'))
+     WHERE device_id = ? AND ? IN (stripe_session_id, google_purchase_token_hash)
+       AND status = 'ACTIVE' AND ${PURCHASE_STANDS}
        ${condition}`,
   ).bind(
-    remaining.payment.checkout_session_id, remaining.payment.paid_at, expiresAt, expiresAt, nowText,
-    deviceId, sessionId, remaining.payment.checkout_session_id, ...bindings,
+    sessionId, tokenHash, paidAt, expiresAt, expiresAt, nowText,
+    deviceId, reversed, sessionId, tokenHash, ...bindings,
   );
 }
 
@@ -3000,28 +3020,34 @@ async function processChargeDisputeCreated(event, env, now) {
 }
 
 /**
- * Gives back what a dispute took from a device that stayed active on something else meanwhile.
+ * Gives back what a dispute took from a device that ran on something else meanwhile.
  *
- * While the dispute was open the device ran on another payment, or on days the administrator gave.
- * Once this payment stands again, so does its term. Nothing changes for a device blocked by hand
- * since the payment, and nothing is ever shortened.
+ * While the dispute was open the device ran on another purchase, or on days the administrator gave,
+ * and either may have run out or been refunded before the bank decided. Once this payment stands
+ * again, so does its term. Nothing changes for a device blocked by hand since the payment, and
+ * nothing is ever shortened.
  */
-async function returnDisputedTerm(env, payment, now) {
-  const entitled = await entitlementWithout(env, payment.device_id, null, now);
-  if (!entitled) return;
-  await env.DB.prepare(
+function returnDisputedTermStatement(env, payment, entitled, nowText) {
+  const { checkout_session_id: sessionId, purchase_token_hash: tokenHash, paid_at: paidAt } =
+    entitled.purchase;
+  const expiresAt = iso(entitled.expiresAt);
+  return env.DB.prepare(
     `UPDATE devices
-     SET stripe_session_id = ?, purchased_at = ?, expires_at = ?, updated_at = ?
-     WHERE device_id = ? AND status = 'ACTIVE' AND expires_at < ?
+     SET status = 'ACTIVE', stripe_session_id = ?, google_purchase_token_hash = ?, purchased_at = ?,
+         expires_at = ?, updated_at = ?
+     WHERE device_id = ? AND (
+         (status IN ('ACTIVE', 'EXPIRED') AND expires_at < ?) OR status = 'REFUNDED'
+       )
        AND EXISTS (SELECT 1 FROM payments
          WHERE checkout_session_id = ? AND status IN ('PAID', 'PARTIALLY_REFUNDED'))
+       AND ${PURCHASE_STANDS}
        AND NOT EXISTS (SELECT 1 FROM events
          WHERE device_id = ? AND kind = 'revoked' AND created_at >= ?)`,
   ).bind(
-    entitled.payment.checkout_session_id, entitled.payment.paid_at, iso(entitled.expiresAt), iso(now),
-    payment.device_id, iso(entitled.expiresAt),
-    payment.checkout_session_id, payment.device_id, payment.paid_at ?? '',
-  ).run();
+    sessionId, tokenHash, paidAt, expiresAt, nowText,
+    payment.device_id, expiresAt,
+    payment.checkout_session_id, sessionId, tokenHash, payment.device_id, payment.paid_at ?? '',
+  );
 }
 
 async function processChargeDisputeClosed(event, env, now) {
@@ -3081,6 +3107,16 @@ async function processChargeDisputeClosed(event, env, now) {
       : disputeStatus === 'warning_closed'
         ? 'dispute_warning_closed'
         : 'dispute_lost';
+  // Worked out before the batch and written inside it: the event is marked processed there, and
+  // Stripe never sends a processed event again.
+  const entitled = ['won', 'warning_closed'].includes(disputeStatus)
+    ? await entitlementWithout(
+        env, payment.device_id, null, now, payment.checkout_session_id,
+      )
+    : null;
+  // Ahead of the restoration below, which acts only on a suspended device and this one never does,
+  // so a device is given its time back by one or the other.
+  const termReturn = entitled ? [returnDisputedTermStatement(env, payment, entitled, nowText)] : [];
   const results = await env.DB.batch([
     env.DB.prepare(
       `INSERT INTO payment_disputes (
@@ -3132,6 +3168,7 @@ async function processChargeDisputeClosed(event, env, now) {
       nowText,
       payment.checkout_session_id,
     ),
+    ...termReturn,
     env.DB.prepare(
       `UPDATE devices
        SET status = CASE
@@ -3171,8 +3208,8 @@ async function processChargeDisputeClosed(event, env, now) {
     finishStripeEventStatement(env, event.id, 'PROCESSED', `dispute_closed_${disputeStatus}`, now),
   ]);
 
-  const entitlementChanged = statementChanges(results?.[2]) > 0;
-  if (!entitlementChanged) await returnDisputedTerm(env, payment, now);
+  const termReturned = termReturn.length > 0 && statementChanges(results?.[2]) > 0;
+  const entitlementChanged = statementChanges(results?.[2 + termReturn.length]) > 0;
   const device = entitlementChanged
     ? await env.DB.prepare('SELECT status FROM devices WHERE device_id = ?')
         .bind(payment.device_id)
@@ -3186,7 +3223,7 @@ async function processChargeDisputeClosed(event, env, now) {
   return json({
     received: true,
     status: storedDispute?.status ?? disputeStatus,
-    restored: entitlementChanged && device?.status === 'ACTIVE',
+    restored: termReturned || (entitlementChanged && device?.status === 'ACTIVE'),
     expired: entitlementChanged && device?.status === 'EXPIRED',
   });
 }

@@ -383,13 +383,14 @@ export async function transferLicence(fromId, toId, reason, env, now = new Date(
   const timestamp = now.toISOString();
   // The new code may already hold time of its own. The later date wins: a transfer never takes any.
   const toInForce = licenceInForce(to, now);
-  const expiresAt = !from.expires_at || (toInForce && !to.expires_at)
-    ? null
-    : toInForce && Date.parse(to.expires_at) > Date.parse(from.expires_at)
-      ? to.expires_at
-      : from.expires_at;
-  // One purchase at a time is linked to a device. Its own, when it has one in force.
-  const linked = toInForce && (to.stripe_session_id || to.google_purchase_token_hash) ? to : from;
+  const keepsOwn = toInForce && Boolean(from.expires_at)
+    && (!to.expires_at || Date.parse(to.expires_at) > Date.parse(from.expires_at));
+  const [winner, other] = keepsOwn ? [to, from] : [from, toInForce ? to : null];
+  const expiresAt = winner.expires_at;
+  // One purchase at a time is linked to a device: the one that gives the date it ends on. Linked to
+  // the other, a refund of the purchase that gave the time would find nothing to take back.
+  const linked = [winner, other].find((side) =>
+    side?.stripe_session_id || side?.google_purchase_token_hash) ?? winner;
   const purchasedAt = [from.purchased_at, toInForce ? to.purchased_at : null]
     .filter(Boolean).sort().at(-1) ?? null;
   const retiredNote = `transferred to ${toId}`;
