@@ -449,8 +449,13 @@ var BuroStalker = (function () {
             }, failure);
         }
 
-        function clearSession() {
-            commandCache = {};
+        /* Without a source id it forgets every portal. */
+        function clearSession(sourceId) {
+            var prefix = String(sourceId || '') + '|';
+            if (sourceId == null) { commandCache = {}; return; }
+            Object.keys(commandCache).forEach(function (key) {
+                if (key.indexOf(prefix) === 0) { delete commandCache[key]; }
+            });
         }
 
         return {

@@ -1833,9 +1833,11 @@ async function run() {
     });
     check('atualização substitui a categoria inteira e remove somente item ausente',
         !removedCategoryItem && window.BuroApp.state.items.some(function (row) { return row.id === categoryKeep.id; }));
-    check('referências do item removido são limpas junto da mesma transação',
-        !window.BuroApp.state.favorites.some(function (row) { return row.id === categoryFavorite.id; }) &&
-        !window.BuroApp.state.progress.some(function (row) { return row.id === categoryProgress.id; }));
+    /* A title that left one category may be in another one: only a sync of the
+       whole source may forget what the person marked. See data-safety.test.js. */
+    check('o que foi marcado num título que saiu da categoria continua guardado',
+        window.BuroApp.state.favorites.some(function (row) { return row.id === categoryFavorite.id; }) &&
+        window.BuroApp.state.progress.some(function (row) { return row.id === categoryProgress.id; }));
 
     window.BuroApp._activate(window.document.querySelector('[data-action="category-refresh"]'));
     await waitFor(function () { return catalogueRequests.length === 5; }, 4000);

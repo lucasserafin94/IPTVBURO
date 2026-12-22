@@ -805,6 +805,11 @@ var BuroStorage = (function () {
       categorias, mas preserva o cache dos itens cujas categorias continuam
       existindo. Favoritos e progresso sobrevivem enquanto a identidade do
       item continuar válida.
+
+      With replaceAllItems=false the answer names categories only, so it cannot
+      say that a title is gone: it may be in another category now. Favourites and
+      progress stay, and the full sync that follows decides (see
+      removeOrphanReferences).
     */
     /*
       Esvazia o catálogo gravado, preservando o que não pode ser buscado de novo.
@@ -864,6 +869,8 @@ var BuroStorage = (function () {
         open(function (database) {
             var transaction;
             var removedItemIds = {};
+            var removedTitleIds = {};
+            var removedSeriesIds = {};
             var previousRows = [];
             var moved = {};
             var failed = false;
@@ -904,6 +911,7 @@ var BuroStorage = (function () {
                 previousRows = null;
                 categoryRows.forEach(function (row) { transaction.objectStore('categories').put(row); });
                 putRowsInTransaction(transaction.objectStore('items'), itemRows, searchableItem, function () {
+                    if (!replaceAllItems) { return; }
                     carryReferences('reminders', function () {
                         carryReferences('favorites', function () {
                             removeReferences('favorites', function () {
@@ -915,13 +923,30 @@ var BuroStorage = (function () {
                     });
                 });
             }
+            /* An episode names its series, not a category, in `categoryId`: it goes
+               only when that series went. */
+            function reconcileEpisodes() {
+                var request;
+                if (replaceAllItems || !Object.keys(removedSeriesIds).length) { writeSnapshot(); return; }
+                request = transaction.objectStore('items').index('bySource').openCursor(sourceId);
+                request.onsuccess = function (event) {
+                    var cursor = event.target.result;
+                    if (!cursor) { writeSnapshot(); return; }
+                    if (cursor.value.contentType === 'EPISODE' && removedSeriesIds[cursor.value.categoryId]) {
+                        removedItemIds[cursor.value.id] = true;
+                        cursor.delete();
+                    }
+                    cursor.continue();
+                };
+                request.onerror = function () { fail(request.error); };
+            }
             function reconcileItems() {
                 var request = transaction.objectStore('items').index('bySource').openCursor(sourceId);
                 request.onsuccess = function (event) {
                     var cursor = event.target.result;
                     var row;
                     var removed;
-                    if (!cursor) { writeSnapshot(); return; }
+                    if (!cursor) { reconcileEpisodes(); return; }
                     row = cursor.value;
                     if (findMoved) {
                         previousRows.push({
@@ -933,9 +958,12 @@ var BuroStorage = (function () {
                     if (nextItemsById[row.id] && Number(row.addedAt) > 0) {
                         nextItemsById[row.id].addedAt = Number(row.addedAt);
                     }
-                    removed = replaceAllItems ? !nextItemIds[row.id] : !nextCategoryIds[row.categoryId];
+                    removed = replaceAllItems ? !nextItemIds[row.id] :
+                        row.contentType !== 'EPISODE' && !nextCategoryIds[row.categoryId];
                     if (removed) {
                         removedItemIds[row.id] = true;
+                        removedTitleIds[row.id] = true;
+                        if (row.contentType === 'SERIES') { removedSeriesIds[row.id] = true; }
                         cursor.delete();
                     }
                     cursor.continue();
@@ -945,7 +973,10 @@ var BuroStorage = (function () {
             try {
                 transaction = database.transaction(['sources', 'categories', 'items', 'favorites', 'progress', 'reminders'], 'readwrite');
                 transaction.oncomplete = function () {
-                    if (!failed) { success({ removedItemIds: Object.keys(removedItemIds), moved: moved }); }
+                    if (!failed) {
+                        success({ removedItemIds: Object.keys(removedItemIds),
+                            removedTitleIds: Object.keys(removedTitleIds), moved: moved });
+                    }
                 };
                 transaction.onerror = function () { fail(transaction.error); };
                 transaction.onabort = function () { fail(transaction.error); };
@@ -964,11 +995,23 @@ var BuroStorage = (function () {
         }, failure);
     }
 
-    /* Atualiza os episódios de uma série sem tocar no restante da fonte. */
-    function replaceCategoryItems(sourceId, categoryId, items, success, failure) {
+    /*
+      Atualiza uma categoria, ou os episódios de uma série, sem tocar no restante
+      da fonte.
+
+      `options`:
+      - keepReferences: one category cannot say that a title left the source, so
+        only its rows go. They come back in `removedTitleIds`, and
+        `removedItemIds` (whose favourites and progress are gone) stays empty.
+      - refuseEmpty: an empty answer over stored rows changes nothing and answers
+        `keptEmpty`; a provider in trouble also answers 200 with an empty list.
+      - merge: the answer is one page of the category, so nothing is removed.
+    */
+    function replaceCategoryItems(sourceId, categoryId, items, success, failure, options) {
         var itemRows = Array.isArray(items) ? items : [];
         var nextItemIds = {};
         var nextItemsById = {};
+        options = options || {};
         if (!BuroDomain.safeId(sourceId) || !categoryId || String(categoryId).length > 200) {
             failure(new Error('CATEGORY_ID_INVALID')); return;
         }
@@ -983,6 +1026,7 @@ var BuroStorage = (function () {
         open(function (database) {
             var transaction;
             var removedItemIds = {};
+            var keptEmpty = false;
             var failed = false;
             function fail(error) {
                 if (!failed) { failed = true; failure(error || new Error('DATABASE_REQUEST_FAILED')); }
@@ -999,6 +1043,7 @@ var BuroStorage = (function () {
             }
             function writeItems() {
                 putRowsInTransaction(transaction.objectStore('items'), itemRows, searchableItem, function () {
+                    if (options.keepReferences) { return; }
                     removeReferences('favorites', function () {
                         removeReferences('progress', function () {});
                     });
@@ -1007,7 +1052,12 @@ var BuroStorage = (function () {
             try {
                 transaction = database.transaction(['items', 'favorites', 'progress'], 'readwrite');
                 transaction.oncomplete = function () {
-                    if (!failed) { success({ removedItemIds: Object.keys(removedItemIds) }); }
+                    if (failed) { return; }
+                    success({
+                        removedItemIds: options.keepReferences ? [] : Object.keys(removedItemIds),
+                        removedTitleIds: Object.keys(removedItemIds),
+                        keptEmpty: keptEmpty
+                    });
                 };
                 transaction.onerror = function () { fail(transaction.error); };
                 transaction.onabort = function () { fail(transaction.error); };
@@ -1016,10 +1066,11 @@ var BuroStorage = (function () {
                     request.onsuccess = function (event) {
                         var cursor = event.target.result;
                         if (!cursor) { writeItems(); return; }
+                        if (options.refuseEmpty && !itemRows.length) { keptEmpty = true; return; }
                         if (nextItemsById[cursor.value.id] && Number(cursor.value.addedAt) > 0) {
                             nextItemsById[cursor.value.id].addedAt = Number(cursor.value.addedAt);
                         }
-                        if (!nextItemIds[cursor.value.id]) {
+                        if (!nextItemIds[cursor.value.id] && !options.merge) {
                             removedItemIds[cursor.value.id] = true;
                             cursor.delete();
                         }
@@ -1027,6 +1078,60 @@ var BuroStorage = (function () {
                     };
                     request.onerror = function () { fail(request.error); };
                 }());
+            } catch (error) { fail(error); }
+        }, failure);
+    }
+
+    /* Drops the favourites and progress of those of `itemIds` that are in no
+       category any more. Only a sync that read the whole source can say so. */
+    function removeOrphanReferences(itemIds, success, failure) {
+        open(function (database) {
+            var transaction;
+            var pending = {};
+            var orphans = {};
+            var failed = false;
+            function fail(error) {
+                if (!failed) { failed = true; failure(error || new Error('DATABASE_REQUEST_FAILED')); }
+            }
+            function sweep(storeName, next) {
+                var request = transaction.objectStore(storeName).openCursor();
+                request.onsuccess = function (event) {
+                    var cursor = event.target.result;
+                    if (!cursor) { next(); return; }
+                    if (orphans[cursor.value.itemId]) { cursor.delete(); }
+                    cursor.continue();
+                };
+                request.onerror = function () { fail(request.error); };
+            }
+            function collect(storeName, next) {
+                var request = transaction.objectStore(storeName).openCursor();
+                request.onsuccess = function (event) {
+                    var cursor = event.target.result;
+                    var itemId;
+                    var lookup;
+                    if (!cursor) { next(); return; }
+                    itemId = cursor.value.itemId;
+                    if (!pending[itemId]) { cursor.continue(); return; }
+                    lookup = transaction.objectStore('items').get(itemId);
+                    lookup.onsuccess = function () {
+                        if (!lookup.result) { orphans[itemId] = true; }
+                        cursor.continue();
+                    };
+                    lookup.onerror = function () { fail(lookup.error); };
+                };
+                request.onerror = function () { fail(request.error); };
+            }
+            (itemIds || []).forEach(function (id) { pending[id] = true; });
+            try {
+                transaction = database.transaction(['items', 'favorites', 'progress'], 'readwrite');
+                transaction.oncomplete = function () { if (!failed) { success(Object.keys(orphans)); } };
+                transaction.onerror = function () { fail(transaction.error); };
+                transaction.onabort = function () { fail(transaction.error); };
+                collect('favorites', function () {
+                    collect('progress', function () {
+                        sweep('favorites', function () { sweep('progress', function () {}); });
+                    });
+                });
             } catch (error) { fail(error); }
         }, failure);
     }
@@ -1092,6 +1197,7 @@ var BuroStorage = (function () {
         clearCatalogue: clearCatalogue,
         replaceSourceCatalogue: replaceSourceCatalogue,
         replaceCategoryItems: replaceCategoryItems,
+        removeOrphanReferences: removeOrphanReferences,
         secureAvailable: secureAvailable,
         secureSave: secureSave,
         secureGet: secureGet,

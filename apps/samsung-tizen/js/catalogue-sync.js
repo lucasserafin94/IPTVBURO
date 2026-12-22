@@ -12,6 +12,11 @@ var BuroCatalogueSync = (function () {
     var FRESH_MILLIS = 24 * 60 * 60 * 1000;
     var RETRY_DELAY_MILLIS = 400;
     var MAX_NETWORK_ATTEMPTS = 2;
+    /* After this many categories failing one after the other it is the provider
+       that is in trouble, not a category. */
+    var MAX_CONSECUTIVE_FAILURES = 3;
+    /* An empty answer has to repeat after this long to be believed on its own. */
+    var EMPTY_CONFIRM_MILLIS = 60 * 60 * 1000;
     var listeners = [];
     var active = null;
     var nextJobId = 0;
@@ -70,7 +75,16 @@ var BuroCatalogueSync = (function () {
 
     function resetSource(sourceId) {
         var root = loadCheckpoint();
-        root.sources[sourceId] = { categories: {} };
+        var previous = sourceCheckpoint(root, sourceId).categories;
+        var kept = {};
+        /* What went wrong last time still says what to try last, and which empty
+           answer is the second one. */
+        Object.keys(previous).forEach(function (id) {
+            if (previous[id].failedAt || previous[id].emptyAt) {
+                kept[id] = { failedAt: previous[id].failedAt, emptyAt: previous[id].emptyAt };
+            }
+        });
+        root.sources[sourceId] = { categories: kept };
         saveCheckpoint(root);
     }
 
@@ -89,6 +103,25 @@ var BuroCatalogueSync = (function () {
             itemCount: Math.max(0, Number(itemCount) || 0)
         };
         saveCheckpoint(root);
+    }
+
+    /* `field` is failedAt or emptyAt. The category stays to be read, and the date
+       of the first occurrence is the one that counts. */
+    function markCategoryTrouble(sourceId, categoryId, field) {
+        var root = loadCheckpoint();
+        var categories = sourceCheckpoint(root, sourceId).categories;
+        var entry = {
+            failedAt: categories[categoryId] && categories[categoryId].failedAt,
+            emptyAt: categories[categoryId] && categories[categoryId].emptyAt
+        };
+        if (!entry[field]) { entry[field] = Date.now(); }
+        categories[categoryId] = entry;
+        saveCheckpoint(root);
+    }
+
+    function emptyConfirmed(sourceId, categoryId) {
+        var entry = sourceCheckpoint(loadCheckpoint(), sourceId).categories[categoryId];
+        return Boolean(entry && Number(entry.emptyAt) > 0 && Date.now() - Number(entry.emptyAt) >= EMPTY_CONFIRM_MILLIS);
     }
 
     function checkpointSummary(source, categories) {
@@ -118,6 +151,9 @@ var BuroCatalogueSync = (function () {
             itemCount: job.itemCount,
             currentCategoryId: job.current ? job.current.id : null,
             errorCode: job.errorCode || null,
+            /* How many categories were left out, and the one that just was. */
+            failed: job.failed,
+            failedCategoryId: job.failedCategoryId || null,
             forced: Boolean(job.forced)
         };
     }
@@ -136,6 +172,8 @@ var BuroCatalogueSync = (function () {
             itemCount: summary.itemCount,
             currentCategoryId: null,
             errorCode: null,
+            failed: 0,
+            failedCategoryId: null,
             forced: false
         };
     }
@@ -189,7 +227,14 @@ var BuroCatalogueSync = (function () {
         return ['NETWORK_ERROR', 'NETWORK_TIMEOUT', 'HTTP_ERROR', 'NETWORK_SETUP_FAILED'].indexOf(code) >= 0;
     }
 
+    /* The provider answered, and what it said is only about this category. */
+    function categoryLevel(error) {
+        var code = error && (error.code || error.message);
+        return ['HTTP_ERROR', 'MALFORMED_JSON', 'MALFORMED_CATALOG', 'RESPONSE_TOO_LARGE'].indexOf(code) >= 0;
+    }
+
     function failJob(job, error) {
+        var category = job.current;
         if (job.finished) { return; }
         if (job.cancelTimer) { window.clearTimeout(job.cancelTimer); job.cancelTimer = null; }
         if (job.cancelRequested) { finishCancelled(job); return; }
@@ -202,17 +247,73 @@ var BuroCatalogueSync = (function () {
             notify(job);
             return;
         }
-        job.state = 'ERROR';
         job.phase = null;
         job.errorCode = error && (error.code || error.message) || 'CATALOGUE_SYNC_FAILED';
         job.request = null;
+        if (category && categoryLevel(error)) {
+            job.failed += 1;
+            job.failureCode = job.errorCode;
+            job.consecutiveFailures += 1;
+            markCategoryTrouble(job.source.id, category.id, 'failedAt');
+            if (job.consecutiveFailures < MAX_CONSECUTIVE_FAILURES) { skipCategory(job, category); return; }
+        }
+        job.state = 'ERROR';
         notify(job);
+    }
+
+    function skipCategory(job, category) {
+        job.current = null;
+        job.failedCategoryId = category.id;
+        notify(job);
+        job.failedCategoryId = null;
+        window.setTimeout(function () { nextCategory(job); }, 0);
+    }
+
+    /*
+      The end of the queue. What was put aside is decided here, when the answers
+      of the other categories are known: an empty one is believed if the rest of
+      the source came with titles.
+    */
+    function finishQueue(job) {
+        var category = job.emptied.shift();
+        var removed;
+        if (category) {
+            if (!job.sawItems) {
+                job.failed += 1;
+                job.failureCode = 'CATALOGUE_EMPTY';
+                markCategoryTrouble(job.source.id, category.id, 'emptyAt');
+                finishQueue(job);
+                return;
+            }
+            job.phase = 'PERSISTING';
+            BuroStorage.replaceCategoryItems(job.source.id, category.id, [], function (result) {
+                job.phase = null;
+                markCategoryComplete(job.source.id, category.id, 0);
+                job.completed += 1;
+                if (!announceCategory(job, category, [], {}, result)) { return; }
+                if (job.cancelRequested) { finishCancelled(job); return; }
+                finishQueue(job);
+            }, function (error) { failJob(job, error); }, { keepReferences: true });
+            return;
+        }
+        removed = Object.keys(job.removedTitleIds);
+        /* Only a run that read every category knows that a title is in none. */
+        if (!removed.length || !job.whole || job.failed || job.doubtful) { finishComplete(job); return; }
+        job.phase = 'PERSISTING';
+        BuroStorage.removeOrphanReferences(removed, function (orphans) {
+            if (job.callbacks.onOrphans && orphans.length) {
+                try { job.callbacks.onOrphans(orphans); } catch (ignoredOrphans) {}
+            }
+            if (job.cancelRequested) { finishCancelled(job); return; }
+            finishComplete(job);
+        }, function () { finishComplete(job); });
     }
 
     function finishComplete(job) {
         if (job.finished) { return; }
         job.finished = true;
-        job.state = 'COMPLETE';
+        job.state = job.failed ? 'ERROR' : 'COMPLETE';
+        job.errorCode = job.failed ? job.failureCode : null;
         job.phase = null;
         job.current = null;
         job.request = null;
@@ -227,22 +328,41 @@ var BuroCatalogueSync = (function () {
         if (job.cancelRequested) { finishCancelled(job); return; }
         job.current = job.queue.shift() || null;
         job.attempt = 0;
-        if (!job.current) { finishComplete(job); return; }
+        if (!job.current) { finishQueue(job); return; }
         fetchCurrent(job);
     }
 
+    function announceCategory(job, category, items, artwork, result) {
+        var removed = (result && result.removedTitleIds) || [];
+        removed.forEach(function (id) { job.removedTitleIds[id] = true; });
+        /* Believed or not, an emptied category costs nobody a favourite. */
+        if (!items.length && removed.length) { job.doubtful = true; }
+        if (job.callbacks && job.callbacks.onCategory) {
+            try { job.callbacks.onCategory(category, items, artwork || {}, (result && result.removedItemIds) || []); }
+            catch (callbackError) { failJob(job, callbackError); return false; }
+        }
+        return true;
+    }
+
     function persisted(job, category, items, artwork, result) {
-        var removed = result && result.removedItemIds || [];
+        job.consecutiveFailures = 0;
+        if (items.length) { job.sawItems = true; }
+        if (result && result.keptEmpty) {
+            job.phase = null;
+            job.emptied.push(category);
+            job.current = null;
+            notify(job);
+            if (job.cancelRequested) { finishCancelled(job); return; }
+            window.setTimeout(function () { nextCategory(job); }, 0);
+            return;
+        }
         markCategoryComplete(job.source.id, category.id, items.length);
         job.completed += 1;
         job.itemCount += items.length;
         job.phase = null;
         job.request = null;
         job.current = null;
-        if (job.callbacks && job.callbacks.onCategory) {
-            try { job.callbacks.onCategory(category, items, artwork || {}, removed); }
-            catch (callbackError) { failJob(job, callbackError); return; }
-        }
+        if (!announceCategory(job, category, items, artwork, result)) { return; }
         notify(job);
         if (job.cancelRequested) { finishCancelled(job); return; }
         window.setTimeout(function () { nextCategory(job); }, 0);
@@ -269,7 +389,10 @@ var BuroCatalogueSync = (function () {
             notify(job);
             BuroStorage.replaceCategoryItems(job.source.id, category.id, items, function (result) {
                 persisted(job, category, items, artwork, result);
-            }, function (error) { failJob(job, error); });
+            }, function (error) { failJob(job, error); }, {
+                keepReferences: true,
+                refuseEmpty: !emptyConfirmed(job.source.id, category.id)
+            });
         }, function (error) {
             secret = null;
             job.request = null;
@@ -284,6 +407,9 @@ var BuroCatalogueSync = (function () {
         var summary;
         var queue;
         var job;
+        function failedBefore(category) {
+            return Boolean(summary.saved[category.id] && summary.saved[category.id].failedAt);
+        }
         if (!source || source.type !== 'XTREAM' || !BuroDomain.safeId(source.id)) {
             throw new Error('SOURCE_TYPE_UNAVAILABLE');
         }
@@ -299,11 +425,25 @@ var BuroCatalogueSync = (function () {
             return force || !entry || !Number(entry.completedAt) ||
                 Date.now() - Number(entry.completedAt) >= FRESH_MILLIS;
         });
+        /* The ones that failed last time go last, so they hold nothing back. */
+        queue = queue.filter(function (category) { return !failedBefore(category); })
+            .concat(queue.filter(failedBefore));
         active = {
             id: ++nextJobId,
             source: source,
             callbacks: callbacks,
             queue: queue,
+            whole: queue.length === rows.length,
+            /* Titles whose row went away in this run, still with their favourites
+               and progress. A source refresh brings its own. */
+            removedTitleIds: {},
+            emptied: [],
+            sawItems: false,
+            doubtful: false,
+            failed: 0,
+            failureCode: null,
+            consecutiveFailures: 0,
+            failedCategoryId: null,
             total: rows.length,
             completed: force ? 0 : summary.completed,
             itemCount: force ? 0 : summary.itemCount,
@@ -320,6 +460,7 @@ var BuroCatalogueSync = (function () {
             errorCode: null
         };
         job = active;
+        (callbacks.removedTitleIds || []).forEach(function (id) { job.removedTitleIds[id] = true; });
         notify(active);
         if (queue.length) { window.setTimeout(function () { nextCategory(job); }, 0); }
         return publicStatus(active);

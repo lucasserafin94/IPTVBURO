@@ -230,6 +230,8 @@ var BuroApp = (function () {
       `ChannelDao.search`, e ali sempre significou isto: linhas lidas.
     */
     var CATALOGUE_READ_SIZE = 200;
+    /* How many portal pages a play may read to find its title again. */
+    var STALKER_RECALL_PAGES = 6;
     /*
       Quantos títulos a prateleira acrescenta por vez.
 
@@ -11472,7 +11474,7 @@ var BuroApp = (function () {
         /* O token e os `cmd` em memória não sobrevivem à fonte que os originou. */
         delete stalkerSessions[sourceId];
         forgetHomeCache();
-        BuroStalker.clearSession();
+        BuroStalker.clearSession(sourceId);
         try { BuroStorage.secureRemove(sourceId); }
         catch (error) { showToast(friendlyError(error), true); return; }
         BuroStorage.deleteSourceData(sourceId, function () {
@@ -11967,7 +11969,6 @@ var BuroApp = (function () {
         } catch (metadataError) { failSourceRefresh(metadataError); return; }
         BuroStorage.replaceSourceCatalogue(updated, categories, items, replaceAllItems, function (result) {
             var removed = {};
-            var categoryIds = {};
             if (requestId !== sourceRefreshRequestId) { return; }
             (result.removedItemIds || []).forEach(function (id) {
                 removed[id] = true;
@@ -11987,16 +11988,15 @@ var BuroApp = (function () {
             state.items.forEach(function (row) {
                 if (row.sourceId === updated.id && row.contentType === 'SERIES') { delete seriesDetailsMemory[row.id]; }
             });
-            categories.forEach(function (row) { categoryIds[row.id] = true; });
             state.sources = state.sources.map(function (row) { return row.id === updated.id ? updated : row; });
             state.categories = state.categories.filter(function (row) { return row.sourceId !== updated.id; }).concat(categories);
             state.items = state.items.filter(function (row) {
                 if (row.sourceId !== updated.id) { return true; }
-                return replaceAllItems ? false : Boolean(categoryIds[row.categoryId]);
+                return replaceAllItems ? false : !removed[row.id];
             }).concat(items);
-            state.favorites = state.favorites.filter(function (row) { return !removed[row.itemId]; });
-            state.progress = state.progress.filter(function (row) { return !removed[row.itemId]; });
             if (replaceAllItems) {
+                state.favorites = state.favorites.filter(function (row) { return !removed[row.itemId]; });
+                state.progress = state.progress.filter(function (row) { return !removed[row.itemId]; });
                 playlistMemory[updated.id] = parsedEntries || [];
                 rememberM3uArtwork(parsedEntries);
             }
@@ -12010,7 +12010,7 @@ var BuroApp = (function () {
             retryPendingSharedTitle();
             if (updated.type === 'XTREAM') {
                 BuroHeroEnrichment.clearSource(updated.id);
-                startXtreamHydration(updated, true);
+                startXtreamHydration(updated, true, result.removedTitleIds);
                 showToast(t('catalogueSyncStarted'), false);
             } else { showToast(t('sourceRefreshed'), false); }
         }, function (error) {
@@ -12090,17 +12090,26 @@ var BuroApp = (function () {
             failSourceRefresh(error);
             if (resumeOnFailure) { startXtreamHydration(source, false); }
         }
+        function finish(categories, items, replaceAllItems, parsedEntries) {
+            /* A provider in trouble also answers with nothing, and that must not
+               take away the catalogue that is on the TV. */
+            if (!categories.length && categoriesForSource(source.id).length) {
+                failed({ code: 'CATALOGUE_EMPTY' });
+                return;
+            }
+            finishSourceRefresh(requestId, source, categories, items, replaceAllItems, parsedEntries);
+        }
         if (source.type === 'XTREAM') {
             BuroXtream.authenticate(secret, function (account) {
                 rememberPlaylistExpiry(account);
                 fetchXtreamCategorySets(secret, source, ['LIVE', 'MOVIE', 'SERIES'], [], function (categories) {
-                    finishSourceRefresh(requestId, source, categories, [], false, null);
+                    finish(categories, [], false, null);
                 }, failed);
             }, failed);
         } else if (source.type === 'STALKER') {
             withStalkerSession(source, secret, function (session) {
                 fetchStalkerCategorySets(secret, session, source, ['LIVE', 'MOVIE', 'SERIES'], [], function (categories) {
-                    finishSourceRefresh(requestId, source, categories, [], false, null);
+                    finish(categories, [], false, null);
                 }, failed);
             }, failed);
         } else if (source.type === 'REMOTE_M3U' || source.type === 'LOCAL_M3U') {
@@ -12113,8 +12122,7 @@ var BuroApp = (function () {
                 BuroStorage.secureSave(source.id, updatedSecret, function () {
                     updatedSecret = null;
                     forgetPlaylistGuide(source.id);
-                    finishSourceRefresh(requestId, source, snapshot.categories, snapshot.items, true,
-                        snapshot.parsed.entries);
+                    finish(snapshot.categories, snapshot.items, true, snapshot.parsed.entries);
                 }, function (error) { updatedSecret = null; failed(error); });
             }, failed);
         } else { failed(new Error('SOURCE_TYPE_UNAVAILABLE')); }
@@ -12202,7 +12210,8 @@ var BuroApp = (function () {
     }
 
     function persistStalkerPaging(category, page, success, failure) {
-        category.stalkerLoadedPage = Math.max(1, Number(page && page.page) || 1);
+        category.stalkerLoadedPage = Math.max(1, Number(category.stalkerLoadedPage) || 1,
+            Number(page && page.page) || 1);
         category.stalkerTotalItems = Math.max((page && page.items || []).length,
             Number(page && page.totalItems) || 0);
         category.stalkerPageSize = Math.max((page && page.items || []).length,
@@ -12234,7 +12243,10 @@ var BuroApp = (function () {
                 return;
             }
             if (source.type === 'STALKER') { loadStalkerCategory(category, requestId); return; }
-            if (BuroCatalogueSync.contains(category.sourceId, category.id)) { return; }
+            if (BuroCatalogueSync.contains(category.sourceId, category.id)) {
+                state.screenData.awaitingSync = true;
+                return;
+            }
             loadXtreamCategory(category, requestId);
         }, function (error) { failCatalogueRequest(requestId, error); });
     }
@@ -12462,7 +12474,9 @@ var BuroApp = (function () {
         try {
             updated = BuroDomain.createSourceMetadata({
                 id: current.id, name: current.name, type: current.type,
-                channelCount: status.itemCount, createdAt: current.createdAt, updatedAt: Date.now()
+                /* The categories left out keep the titles they had. */
+                channelCount: status.failed ? Math.max(Number(current.channelCount) || 0, status.itemCount) : status.itemCount,
+                createdAt: current.createdAt, updatedAt: Date.now()
             });
         } catch (ignoredMetadata) { return; }
         BuroStorage.put('sources', updated, function () {
@@ -12472,18 +12486,19 @@ var BuroApp = (function () {
             if (state.screen === 'SOURCE_MANAGE' && state.screenData && state.screenData.sourceId === updated.id) {
                 state.screenData.refreshing = false;
                 state.screenData.refreshError = null;
-                state.screenData.refreshSuccess = true;
+                state.screenData.refreshSuccess = !status.failed;
             }
             if (state.screen === 'SHELL' && state.section === 'HOME') {
                 state.screenData = null;
             }
             render();
             retryPendingSharedTitle();
-            showToast(t('catalogueSyncCompleted'), false);
+            showToast(status.failed ? catalogueSyncText(status) : t('catalogueSyncCompleted'), Boolean(status.failed));
         }, function (error) { showToast(friendlyError(error), true); });
     }
 
-    function startXtreamHydration(source, force) {
+    /* `removedTitleIds`: what a source refresh took off the shelves just now. */
+    function startXtreamHydration(source, force, removedTitleIds) {
         var categories;
         var current;
         if (!source || source.type !== 'XTREAM') { return; }
@@ -12494,7 +12509,9 @@ var BuroApp = (function () {
         try {
             BuroCatalogueSync.start(source, categories, {
                 getSecret: function (sourceId) { return BuroStorage.secureGet(sourceId); },
+                removedTitleIds: removedTitleIds,
                 onCategory: applyHydratedCategory,
+                onOrphans: removeHydrationReferences,
                 onComplete: function (status) { completeXtreamHydration(source, status); }
             }, Boolean(force));
         } catch (error) { showToast(friendlyError(error), true); }
@@ -12510,8 +12527,10 @@ var BuroApp = (function () {
         var label;
         var fill;
         if (!status || !state.ready) { return; }
-        if (waiting && waiting.kind === 'catalogue-loading' && waiting.category &&
-                waiting.category.id === status.currentCategoryId && status.state === 'ERROR') {
+        /* The queue left this category out, or stopped before reaching it. */
+        if (waiting && waiting.kind === 'catalogue-loading' && waiting.awaitingSync &&
+                waiting.category.sourceId === status.sourceId &&
+                (waiting.category.id === status.failedCategoryId || status.state === 'ERROR')) {
             failCatalogueRequest(waiting.requestId, { code: status.errorCode });
             return;
         }
@@ -12592,10 +12611,11 @@ var BuroApp = (function () {
         });
     }
 
-    function showRefreshedCategoryFromStorage(category, requestId, explicitRefresh, failed, values) {
+    function showRefreshedCategoryFromStorage(category, requestId, explicitRefresh, failed, stalker) {
         BuroStorage.categoryPage(category.sourceId, category.id, null, CATALOGUE_READ_SIZE, function (page) {
             if (!catalogueRequestCurrent(requestId)) { return; }
-            showStoredCategoryPage(category, page, values);
+            showStoredCategoryPage(category, page,
+                stalker ? stalkerPagingValues(category, page.totalCount) : null);
             if (explicitRefresh) { showToast(t('categoryRefreshed'), false); }
         }, failed);
     }
@@ -12616,26 +12636,22 @@ var BuroApp = (function () {
         BuroXtream.loadItems(secret, category.sourceId, category.contentType, category, function (items, artwork) {
             if (!catalogueRequestCurrent(requestId)) { return; }
             BuroStorage.replaceCategoryItems(category.sourceId, category.id, items, function (result) {
-                var removed = {};
                 var displayCurrent = catalogueRequestCurrent(requestId);
-                (result.removedItemIds || []).forEach(function (id) {
-                    removed[id] = true;
-                    forgetUrl(artworkMemory, artworkOrder, id);
-                    forgetUrl(detailBackdropMemory, detailBackdropOrder, id);
-                    delete seriesDetailsMemory[id];
-                });
+                if (result.keptEmpty) {
+                    if (resumeBackground) { startActiveSourceHydration(false); }
+                    failed({ code: 'CATALOGUE_EMPTY' });
+                    return;
+                }
                 state.items = state.items.filter(function (candidate) {
                     return !(candidate.sourceId === category.sourceId && candidate.categoryId === category.id);
-                });
-                state.favorites = state.favorites.filter(function (row) { return !removed[row.itemId]; });
-                state.progress = state.progress.filter(function (row) { return !removed[row.itemId]; });
+                }).concat(items);
                 rememberArtworkMap(artwork);
                 BuroCatalogueSync.markCategoryComplete(category.sourceId, category.id, items.length);
                 if (explicitRefresh) { BuroHeroEnrichment.clearSource(category.sourceId); }
                 if (resumeBackground) { startActiveSourceHydration(false); }
                 if (!displayCurrent) { return; }
                 showRefreshedCategoryFromStorage(category, requestId, explicitRefresh, failed);
-            }, failed);
+            }, failed, { keepReferences: true, refuseEmpty: true });
         }, failed);
     }
 
@@ -12667,26 +12683,19 @@ var BuroApp = (function () {
             BuroStalker.loadItems(secret, session, category.sourceId, category.contentType, category, 1, function (page) {
                 var items = page && page.items ? page.items : [];
                 if (!catalogueRequestCurrent(requestId)) { return; }
-                BuroStorage.replaceCategoryItems(category.sourceId, category.id, items, function (result) {
-                    var removed = {};
+                if (!items.length && cached.length) { failed({ code: 'CATALOGUE_EMPTY' }); return; }
+                /* This is one page of many: the rows of the other pages stay, and
+                   so does the number of the last page read. */
+                BuroStorage.replaceCategoryItems(category.sourceId, category.id, items, function () {
                     var displayCurrent = catalogueRequestCurrent(requestId);
-                    (result.removedItemIds || []).forEach(function (id) {
-                        removed[id] = true;
-                        forgetUrl(artworkMemory, artworkOrder, id);
-                        forgetUrl(detailBackdropMemory, detailBackdropOrder, id);
-                        delete seriesDetailsMemory[id];
-                    });
-                    state.items = state.items.filter(function (candidate) {
-                        return !(candidate.sourceId === category.sourceId && candidate.categoryId === category.id);
-                    });
-                    state.favorites = state.favorites.filter(function (row) { return !removed[row.itemId]; });
-                    state.progress = state.progress.filter(function (row) { return !removed[row.itemId]; });
+                    var refreshed = {};
+                    items.forEach(function (row) { refreshed[row.id] = true; });
+                    state.items = state.items.filter(function (candidate) { return !refreshed[candidate.id]; }).concat(items);
                     persistStalkerPaging(category, page, function () {
                         if (!displayCurrent || !catalogueRequestCurrent(requestId)) { return; }
-                        showRefreshedCategoryFromStorage(category, requestId, explicitRefresh, failed,
-                            stalkerPagingValues(category, items.length));
+                        showRefreshedCategoryFromStorage(category, requestId, explicitRefresh, failed, true);
                     }, failed);
-                }, failed);
+                }, failed, { merge: true });
             }, failed);
         }, failed);
     }
@@ -13458,22 +13467,75 @@ var BuroApp = (function () {
     */
     function resolveStalkerPlayback(source, secret, item, startPositionMs) {
         var playback = currentPlayback;
-        withStalkerSession(source, secret, function (session) {
-            if (currentPlayback !== playback) { return; }
-            BuroStalker.resolvePlayback(secret, session, source.id, item.locator, function (url) {
-                if (currentPlayback !== playback) { url = null; return; }
-                BuroPlayer.play(url, startPositionMs, isLiveContent(item.contentType));
-                url = null;
-            }, function (error) {
-                if (currentPlayback !== playback) { return; }
-                playbackFailed({ code: error && error.code === 'NETWORK_ERROR' ?
-                    'PLAYBACK_CONNECTION' : 'PLAYBACK_SOURCE_UNAVAILABLE' });
-            });
-        }, function (error) {
-            if (currentPlayback !== playback) { return; }
+        function wanted() { return currentPlayback === playback; }
+        function failed(error) {
+            if (!wanted()) { return; }
             playbackFailed({ code: error && error.code === 'NETWORK_ERROR' ?
                 'PLAYBACK_CONNECTION' : 'PLAYBACK_SOURCE_UNAVAILABLE' });
-        });
+        }
+        withStalkerSession(source, secret, function (session) {
+            function resolve(failure) {
+                BuroStalker.resolvePlayback(secret, session, source.id, item.locator, function (url) {
+                    if (!wanted()) { url = null; return; }
+                    BuroPlayer.play(url, startPositionMs, isLiveContent(item.contentType));
+                    url = null;
+                }, failure);
+            }
+            if (!wanted()) { return; }
+            resolve(function (error) {
+                if (!wanted()) { return; }
+                if (!error || error.code !== 'COMMAND_NOT_IN_MEMORY') { failed(error); return; }
+                recallStalkerCommand(source, secret, session, item, wanted, function () { resolve(failed); }, failed);
+            });
+        }, failed);
+    }
+
+    /*
+      Asks the portal again for the page that has the title, to have its `cmd`.
+
+      The `cmd` is a secret and lives in memory only, so after a restart the
+      catalogue is on the TV and nothing in it could be played. The rows stay as
+      they are: this reads, it does not store.
+
+      The portal lists the newest first, so a title moves to later pages as others
+      arrive. That is why the next page is tried before the previous one.
+    */
+    function recallStalkerCommand(source, secret, session, item, wanted, success, failure) {
+        var category = state.categories.filter(function (row) { return row.id === item.categoryId; })[0];
+        var pageSize = Math.max(0, Number(category && category.stalkerPageSize) || 0);
+        var lastPage = 0;
+        var asked = {};
+        var requests = 0;
+        function expectedPage() {
+            return pageSize ? Math.floor((Number(item.sortOrder) || 0) / pageSize) + 1 : 1;
+        }
+        function nextPage() {
+            var centre = expectedPage();
+            var distance;
+            for (distance = 0; distance <= STALKER_RECALL_PAGES; distance += 1) {
+                if (!asked[centre + distance] && (!lastPage || centre + distance <= lastPage)) { return centre + distance; }
+                if (centre - distance >= 1 && !asked[centre - distance]) { return centre - distance; }
+            }
+            return 0;
+        }
+        function read() {
+            var page = nextPage();
+            if (!page || requests >= STALKER_RECALL_PAGES) { failure({ code: 'COMMAND_NOT_IN_MEMORY' }); return; }
+            asked[page] = true;
+            requests += 1;
+            BuroStalker.loadItems(secret, session, source.id, item.contentType, category, page, function (answer) {
+                var found = (answer.items || []).some(function (row) {
+                    return row.locator.providerItemId === item.locator.providerItemId;
+                });
+                if (!wanted()) { return; }
+                if (found) { success(); return; }
+                if (Number(answer.pageSize) > 0 && page === 1 && !pageSize) { pageSize = Number(answer.pageSize); }
+                if (pageSize) { lastPage = Math.max(1, Math.ceil(Number(answer.totalItems) / pageSize)); }
+                read();
+            }, function (error) { if (wanted()) { failure(error); } });
+        }
+        if (!category || !item.locator) { failure({ code: 'COMMAND_NOT_IN_MEMORY' }); return; }
+        read();
     }
 
     function beginPlayback(itemId, startPositionMs, preserveRetryBudget) {
@@ -13742,6 +13804,14 @@ var BuroApp = (function () {
             BuroStorage.replaceCategoryItems(source.id, item.id, episodes, function (result) {
                 var removed = {};
                 var displayCurrent = catalogueRequestCurrent(requestId);
+                if (result.keptEmpty) {
+                    BuroStorage.byIndex('items', 'byCategory', [source.id, item.id], function (rows) {
+                        cached = rows;
+                        mergeItems(rows);
+                        showCachedError();
+                    }, showCachedError);
+                    return;
+                }
                 (result.removedItemIds || []).forEach(function (id) {
                     removed[id] = true;
                     forgetUrl(artworkMemory, artworkOrder, id);
@@ -13756,7 +13826,7 @@ var BuroApp = (function () {
                 if (!displayCurrent) { return; }
                 state.screenData = { kind: 'series', parent: item, items: episodes, details: details, originSection: originSection };
                 focusIndex = 0; render(); enrichTitleFromTmdb(item, true);
-            }, showCachedError);
+            }, showCachedError, { refuseEmpty: true });
         }, showCachedError);
     }
 
