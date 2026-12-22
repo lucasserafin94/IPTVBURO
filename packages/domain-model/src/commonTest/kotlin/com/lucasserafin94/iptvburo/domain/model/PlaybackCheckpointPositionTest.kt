@@ -129,6 +129,79 @@ class PlaybackCheckpointPositionTest {
         assertNotNull(repository.find(identity)?.completedAtEpochMillis)
     }
 
+    /** The clock runs on while nothing plays, and must not make room for the jump that follows. */
+    @Test
+    fun `a jump after a pause or a reopening leaves a finished film finished`() {
+        for (awayMs in listOf(60_000L, 60L * 60L * 1_000L)) {
+            val repository = InMemoryProgressRepository()
+            var now = 1_000L
+            val checkpoint = SavePlaybackCheckpointUseCase(repository) { now }
+            MarkPlaybackCompletedUseCase(repository) { now }(identity, twoHoursMs)
+
+            checkpoint(identity, 10_000L, twoHoursMs, seekable = true)
+            now += awayMs
+            checkpoint(identity, 10_000L + awayMs, twoHoursMs, seekable = true)
+            now += 12_000L
+            checkpoint(identity, 22_000L + awayMs, twoHoursMs, seekable = true)
+
+            assertNotNull(repository.find(identity)?.completedAtEpochMillis, "finished no more after $awayMs ms away")
+        }
+    }
+
+    @Test
+    fun `skipping ahead soon after starting leaves a finished film finished`() {
+        val repository = InMemoryProgressRepository()
+        var now = 1_000L
+        val checkpoint = SavePlaybackCheckpointUseCase(repository) { now }
+        MarkPlaybackCompletedUseCase(repository) { now }(identity, twoHoursMs)
+
+        var position = 0L
+        repeat(5) {
+            checkpoint(identity, position, twoHoursMs, seekable = true)
+            position += 12_000L
+            now += 12_000L
+        }
+        checkpoint(identity, position + 150_000L, twoHoursMs, seekable = true)
+
+        assertNotNull(repository.find(identity)?.completedAtEpochMillis)
+    }
+
+    @Test
+    fun `short skips do not add up to playback`() {
+        val repository = InMemoryProgressRepository()
+        var now = 1_000L
+        val checkpoint = SavePlaybackCheckpointUseCase(repository) { now }
+        MarkPlaybackCompletedUseCase(repository) { now }(identity, twoHoursMs)
+
+        // Three ten-second skips between one checkpoint and the next.
+        repeat(6) { step ->
+            checkpoint(identity, positionMs = step * 42_000L, durationMs = twoHoursMs, seekable = true)
+            now += 12_000L
+        }
+
+        assertNotNull(repository.find(identity)?.completedAtEpochMillis)
+    }
+
+    @Test
+    fun `playback after a pause still counts as watching again`() {
+        val repository = InMemoryProgressRepository()
+        var now = 1_000L
+        val checkpoint = SavePlaybackCheckpointUseCase(repository) { now }
+        MarkPlaybackCompletedUseCase(repository) { now }(identity, twoHoursMs)
+        checkpoint(identity, 50_000L, twoHoursMs, seekable = true)
+        now += 60L * 60L * 1_000L
+
+        var position = 50_000L
+        repeat(12) {
+            position += 12_000L
+            now += 12_000L
+            checkpoint(identity, position, twoHoursMs, seekable = true)
+        }
+
+        assertNull(repository.find(identity)?.completedAtEpochMillis)
+        assertEquals(position, repository.find(identity)?.positionMs)
+    }
+
     /**
      * The scale of [PlaybackProgress.progressPercent], stated as a test because its name says the
      * opposite of what it holds.

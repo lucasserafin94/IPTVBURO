@@ -121,8 +121,13 @@ class SavePlaybackCheckpointUseCase(
     private val repository: PlaybackProgressRepository,
     private val clock: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
-    /** Where uninterrupted playback of a finished title was first seen in this session. */
-    private data class Rewatch(val identity: PlaybackProgressIdentity, val fromMs: Long, val sinceEpochMillis: Long)
+    /** The last checkpoint of a finished title, and how long it had played without a break by then. */
+    private data class Rewatch(
+        val identity: PlaybackProgressIdentity,
+        val positionMs: Long,
+        val atEpochMillis: Long,
+        val playedMs: Long,
+    )
 
     @Volatile
     private var rewatch: Rewatch? = null
@@ -163,21 +168,38 @@ class SavePlaybackCheckpointUseCase(
         return saved
     }
 
-    /** False for a seek: the position then moves by more than playing could have moved it. */
+    /**
+     * Adds up the time between checkpoints that follow one another as playback would.
+     *
+     * A seek starts the count again, because the position moves by more than playing could have
+     * moved it. So does a long gap: paused or closed, the clock runs on and would make room for any
+     * seek that comes after.
+     */
     private fun hasPlayedAgain(identity: PlaybackProgressIdentity, positionMs: Long, now: Long): Boolean {
-        val run = rewatch?.takeIf { it.identity == identity }
-        val played = if (run == null) -1L else positionMs - run.fromMs
-        val possible = if (run == null) 0L else (now - run.sinceEpochMillis) * FASTEST_PLAYBACK + SEEK_TOLERANCE_MS
-        if (played !in 0L..possible) {
-            rewatch = Rewatch(identity, positionMs, now)
-            return false
-        }
+        val last = rewatch?.takeIf { it.identity == identity }
+        val elapsed = if (last == null) -1L else now - last.atEpochMillis
+        val moved = if (last == null) -1L else positionMs - last.positionMs
+        val played =
+            if (
+                last != null &&
+                elapsed in 0L..LONGEST_CHECKPOINT_GAP_MS &&
+                moved in 0L..elapsed * FASTEST_PLAYBACK + SEEK_TOLERANCE_MS
+            ) {
+                // The clock's share, not the position's, so a short skip adds no more than it took.
+                last.playedMs + minOf(moved, elapsed)
+            } else {
+                0L
+            }
+        rewatch = Rewatch(identity, positionMs, now, played)
         return played >= PlaybackProgressPolicy.REWATCH_PLAYED_MS
     }
 
     private companion object {
         const val FASTEST_PLAYBACK = 4L
         const val SEEK_TOLERANCE_MS = 5_000L
+
+        /** The players save every twelve seconds, so a gap well past that was not all playback. */
+        const val LONGEST_CHECKPOINT_GAP_MS = 30_000L
     }
 }
 
