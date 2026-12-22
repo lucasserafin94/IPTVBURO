@@ -2,6 +2,14 @@
 
 Todas as mudanças relevantes do IPTV BURO serão registradas neste arquivo.
 
+## [Não lançado]
+
+### Corrigido
+
+- **Android**: os pacotes passam a ser assinados sempre com a mesma chave, e uma versão nova
+  instala por cima da anterior sem perder os dados. Quem está na 4.5.0 ou anterior precisa
+  desinstalar uma última vez.
+
 ## [4.5.0] - 2026-12-07 (Windows, macOS, Android)
 
 ### Corrigido
