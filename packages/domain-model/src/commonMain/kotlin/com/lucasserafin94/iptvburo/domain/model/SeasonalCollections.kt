@@ -55,6 +55,7 @@ object SeasonalCollections {
                     "en" to "Christmas Special",
                     "de" to "Weihnachtsspecial",
                     "it" to "Speciale Natale",
+                    "es" to "Especial de Navidad",
                 ),
             searchTerms =
                 listOf(
@@ -86,6 +87,7 @@ object SeasonalCollections {
                     "en" to "Halloween Nights",
                     "de" to "Halloween-Nächte",
                     "it" to "Notti di Halloween",
+                    "es" to "Noches de Halloween",
                 ),
             searchTerms =
                 listOf(
@@ -115,6 +117,7 @@ object SeasonalCollections {
                     "en" to "Made for Two",
                     "de" to "Zu zweit sehen",
                     "it" to "Da guardare in due",
+                    "es" to "Para ver en pareja",
                 ),
             searchTerms =
                 listOf(
@@ -143,6 +146,7 @@ object SeasonalCollections {
                     "en" to "Ring in the Year",
                     "de" to "Jahreswechsel",
                     "it" to "Capodanno",
+                    "es" to "Fin de año",
                 ),
             searchTerms =
                 listOf(
@@ -168,6 +172,7 @@ object SeasonalCollections {
                     "en" to "Family Holidays",
                     "de" to "Ferien mit der Familie",
                     "it" to "Vacanze in famiglia",
+                    "es" to "Vacaciones en familia",
                 ),
             searchTerms =
                 listOf(

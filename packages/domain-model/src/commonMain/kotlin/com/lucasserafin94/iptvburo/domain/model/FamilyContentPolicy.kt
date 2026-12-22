@@ -19,6 +19,7 @@ object FamilyContentPolicy {
             "adulto",
             "adultos",
             "erotic",
+            "erotica",
             "erotico",
             "hentai",
             "porn",

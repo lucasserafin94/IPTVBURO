@@ -29,6 +29,10 @@ class ParentalControlTest {
             "Eróticos",
             "+18",
             "18+",
+            "HENTAI",
+            "CANAIS SEXO",
+            "Películas eróticas",
+            "Sexy",
         ).forEach { name ->
             assertTrue(lock.requiresPin(categoryId = "1", categoryName = name), "not locked: $name")
         }
@@ -42,7 +46,7 @@ class ParentalControlTest {
     fun `an ordinary category is not locked by a word inside a longer one`() {
         val lock = ParentalLock()
 
-        listOf("Ação", "Documentários", "Infantil", "Adultez Responsável Ep 1", "Sexta-feira")
+        listOf("Ação", "Documentários", "Infantil", "Adultez Responsável Ep 1", "Sexta-feira", "Hot Bird")
             .forEach { name ->
                 assertFalse(lock.requiresPin(categoryId = "1", categoryName = name), "wrongly locked: $name")
             }

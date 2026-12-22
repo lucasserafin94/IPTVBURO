@@ -41,40 +41,19 @@ data class ParentalLock(
     }
 
     private companion object {
+        /** Enough to ask for a PIN, not enough to take a title away from a Kids profile. */
+        val SUGGESTIVE_WORDS = setOf("sexy", "sexys")
+
         /**
-         * Words providers use to name adult categories.
+         * The vocabulary is [FamilyContentPolicy]'s: two lists over the same categories drifted
+         * apart, and what one of them called adult the other left open.
          *
-         * Matched on whole words against a normalised name, so "Adulto" locks and "Adultos e
-         * Jovens" locks, while a film called "Adult World" in a general category does not — the
-         * check is on the category, never on the title.
+         * On whole words, so "Adulto" and "Canais(Adulto)" lock while "Sexta-feira" does not — and
+         * on the category only, never on the title.
          */
-        val ADULT_WORDS =
-            setOf(
-                "adulto", "adultos", "adult", "xxx", "porn", "porno", "pornografia",
-                "erotico", "erotic", "sexy", "sex", "+18", "18+",
-            )
-
-        fun looksAdult(name: String): Boolean {
-            val normalised =
-                name
-                    .lowercase()
-                    .replace('á', 'a').replace('ã', 'a').replace('â', 'a')
-                    .replace('é', 'e').replace('ê', 'e')
-                    .replace('í', 'i')
-                    .replace('ó', 'o').replace('õ', 'o')
-                    .replace('ú', 'u')
-                    .replace('ç', 'c')
-
-            // Split on anything that is not a letter or digit, so "FILMES | ADULTO" and
-            // "Canais(Adulto)" both surface the word.
-            val words = normalised.split(Regex("[^a-z0-9+]+")).filter(String::isNotBlank)
-            return words.any { word ->
-                // The plural too, without listing every form: providers write "Adulto" and
-                // "Adultos", "Erótico" and "Eróticos", and a list that missed the plural would
-                // leave exactly the categories the parent meant to lock wide open.
-                word in ADULT_WORDS || (word.endsWith("s") && word.dropLast(1) in ADULT_WORDS)
-            }
-        }
+        fun looksAdult(name: String): Boolean =
+            FamilyContentPolicy.isExplicitAdultLabel(name) ||
+                name.lowercase().split(Regex("[^a-z0-9]+")).any { it in SUGGESTIVE_WORDS }
     }
 }
 

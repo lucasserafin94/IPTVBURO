@@ -114,6 +114,21 @@ class LicensePolicyTest {
         )
     }
 
+    /** The server answers EXPIRED for both; only a paid device has an expiry. */
+    @Test
+    fun `a finished trial the server calls expired is still a finished trial`() {
+        val ended = now.minus(1.days)
+
+        assertEquals(
+            LicenseDecision.Blocked(LicenseBlockReason.TRIAL_ENDED),
+            LicensePolicy.decide(snapshot(EntitlementState.EXPIRED, trialEndsAt = ended)),
+        )
+        assertEquals(
+            LicenseDecision.Blocked(LicenseBlockReason.EXPIRED),
+            LicensePolicy.decide(snapshot(EntitlementState.EXPIRED, trialEndsAt = ended, expiresAt = ended)),
+        )
+    }
+
     @Test
     fun `a paid licence lasts two years`() {
         assertEquals(Instant.parse("2028-08-07T12:00:00Z"), LicensePolicy.paidExpiryFor(now))

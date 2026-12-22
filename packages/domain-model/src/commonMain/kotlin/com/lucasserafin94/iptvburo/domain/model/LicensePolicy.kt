@@ -113,7 +113,14 @@ object LicensePolicy {
                 }
             }
 
-            EntitlementState.EXPIRED -> LicenseDecision.Blocked(LicenseBlockReason.EXPIRED)
+            // The server answers EXPIRED for a finished trial too. Only a device that was paid for
+            // has an expiry, and telling the others to renew speaks of a purchase never made.
+            EntitlementState.EXPIRED ->
+                if (snapshot.expiresAt == null && snapshot.trialEndsAt != null) {
+                    LicenseDecision.Blocked(LicenseBlockReason.TRIAL_ENDED)
+                } else {
+                    LicenseDecision.Blocked(LicenseBlockReason.EXPIRED)
+                }
             EntitlementState.REVOKED, EntitlementState.REFUNDED ->
                 LicenseDecision.Blocked(LicenseBlockReason.REVOKED)
 

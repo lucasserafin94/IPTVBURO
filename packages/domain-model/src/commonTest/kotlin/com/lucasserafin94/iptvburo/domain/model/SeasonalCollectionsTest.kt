@@ -229,11 +229,12 @@ class SeasonalCollectionsTest {
     // -----------------------------------------------------------------------------------------
 
     @Test
-    fun `every collection is titled in all four shipped languages`() {
+    fun `every collection is titled in every shipped language`() {
         // The string table refuses to compile with a missing translation; these titles are data, so
         // nothing but a test protects them.
         allCollections().forEach { collection ->
-            listOf("pt-BR", "en", "de", "it").forEach { tag ->
+            assertTrue(collection.title("es") != collection.title("en"), "${collection.id} is in English for es")
+            listOf("pt-BR", "en", "de", "it", "es").forEach { tag ->
                 val title = collection.title(tag)
                 assertTrue(title.isNotBlank(), "${collection.id} has no title for $tag")
                 assertTrue(title != collection.id, "${collection.id} fell back to its identifier for $tag")
