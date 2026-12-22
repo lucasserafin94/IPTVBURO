@@ -27,8 +27,10 @@ import com.lucasserafin94.iptvburo.playlist.M3uParseSummary
 import com.lucasserafin94.iptvburo.xtream.XtreamCatalogItem
 import com.lucasserafin94.iptvburo.stalker.StalkerCatalogItem
 import com.lucasserafin94.iptvburo.stalker.StalkerClient
+import com.lucasserafin94.iptvburo.stalker.StalkerClientException
 import com.lucasserafin94.iptvburo.stalker.StalkerContentType
 import com.lucasserafin94.iptvburo.stalker.StalkerCredentials
+import com.lucasserafin94.iptvburo.stalker.StalkerFailureReason
 import com.lucasserafin94.iptvburo.stalker.StalkerMacAddress
 import com.lucasserafin94.iptvburo.xtream.XtreamClient
 import com.lucasserafin94.iptvburo.xtream.XtreamContentType
@@ -850,7 +852,9 @@ class RoomCatalogRepository @Inject constructor(
         val session = stalkerClient.handshake(credentials)
         currentCoroutineContext().ensureActive()
         val account = stalkerClient.account(credentials, session)
-        require(!account.blocked) { "The portal reports this subscription as blocked." }
+        if (account.blocked) {
+            throw StalkerClientException(StalkerFailureReason.BLOCKED, "portal blocked the subscription")
+        }
 
         val sourceId = UUID.randomUUID().toString()
         val importedAt = System.currentTimeMillis()
@@ -858,9 +862,19 @@ class RoomCatalogRepository @Inject constructor(
         var categorySortOrder = 0
 
         onProgress(XtreamImportStage.CATEGORIES)
+        // A portal without one of the modules still has the others. Only the category list may fail
+        // this way: a section that starts to arrive and breaks off is not stored as if complete.
+        var firstFailure: StalkerClientException? = null
         for (type in StalkerContentType.entries) {
             currentCoroutineContext().ensureActive()
-            for (category in stalkerClient.categories(credentials, session, type)) {
+            val categories =
+                try {
+                    stalkerClient.categories(credentials, session, type)
+                } catch (error: StalkerClientException) {
+                    firstFailure = firstFailure ?: error
+                    emptyList()
+                }
+            for (category in categories) {
                 val contentType = type.toCatalogContentType()
                 val key = categoryKey(contentType, category.providerId)
                 categoriesByProviderKey[key] =
@@ -943,6 +957,7 @@ class RoomCatalogRepository @Inject constructor(
         }
 
         val totalItemCount = itemsByType.values.sumOf { it.size }
+        if (totalItemCount == 0) firstFailure?.let { throw it }
         require(totalItemCount > 0) { "The portal returned an empty catalog." }
 
         onProgress(XtreamImportStage.SAVING)

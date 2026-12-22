@@ -26,7 +26,11 @@ data class StalkerSession(
     override fun toString(): String = "StalkerSession(token=<redacted>)"
 }
 
-/** Account state reported by the portal after `get_main_info`. */
+/**
+ * Account state reported by the portal after `get_main_info`.
+ *
+ * Everything but [blocked] is null, and [blocked] is false, on a portal that would not say.
+ */
 data class StalkerAccount(
     val authenticated: Boolean,
     val expiryDate: String?,
@@ -53,6 +57,7 @@ data class StalkerCatalogItem(
     val categoryId: String?,
     val artworkUrl: String?,
     val year: Int?,
+    /** Out of five, like every other source's. */
     val rating: Double?,
     /**
      * Opaque portal command for this item, e.g. `ffmpeg http://localhost/ch/123_`.

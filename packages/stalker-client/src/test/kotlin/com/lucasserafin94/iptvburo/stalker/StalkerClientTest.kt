@@ -24,6 +24,12 @@ class StalkerClientTest {
             macAddress = "00:1A:79:AB:CD:EF",
         )
 
+    /** A token, and the answer to the `get_profile` that follows every accepted handshake. */
+    private fun enqueueHandshake(token: String) {
+        server.enqueue(MockResponse().setBody("""{"js":{"token":"$token"}}"""))
+        server.enqueue(MockResponse().setBody("""{"js":{}}"""))
+    }
+
     @AfterTest
     fun tearDown() {
         server.shutdown()
@@ -31,7 +37,7 @@ class StalkerClientTest {
 
     @Test
     fun `handshake returns the token and sends set-top-box identity`() {
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"abc123"}}"""))
+        enqueueHandshake("abc123")
 
         val session = client.handshake(credentials())
 
@@ -45,7 +51,7 @@ class StalkerClientTest {
 
     @Test
     fun `authenticated calls carry the bearer token and the mac`() {
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"tok"}}"""))
+        enqueueHandshake("tok")
         server.enqueue(MockResponse().setBody("""{"js":{"tariff_plan":"basic","blocked":"0"}}"""))
 
         val creds = credentials()
@@ -55,6 +61,7 @@ class StalkerClientTest {
         assertTrue(account.authenticated)
         assertFalse(account.blocked)
         server.takeRequest()
+        assertContains(server.takeRequest().path.orEmpty(), "action=get_profile")
         val second = server.takeRequest()
         assertEquals("Bearer tok", second.getHeader("Authorization"))
         assertContains(second.getHeader("Cookie").orEmpty(), "token=tok")
@@ -83,7 +90,7 @@ class StalkerClientTest {
 
     @Test
     fun `live categories drop the all pseudo entry`() {
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"very-secret-token-123"}}"""))
+        enqueueHandshake("very-secret-token-123")
         server.enqueue(
             MockResponse().setBody(
                 """{"js":[{"id":"*","title":"All"},{"id":"7","title":"Sports"}]}""",
@@ -100,7 +107,7 @@ class StalkerClientTest {
 
     @Test
     fun `page parses items and total`() {
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"t"}}"""))
+        enqueueHandshake("t")
         server.enqueue(
             MockResponse().setBody(
                 """
@@ -120,12 +127,12 @@ class StalkerClientTest {
         val item = page.items.single()
         assertEquals("Movie One", item.name)
         assertEquals(1999, item.year)
-        assertEquals(7.4, item.rating)
+        assertEquals(3.7, item.rating, "the catalogue keeps five points and IMDb scores out of ten")
     }
 
     @Test
     fun `create_link unwraps the ffmpeg prefix into a playable url`() {
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"t"}}"""))
+        enqueueHandshake("t")
         server.enqueue(
             MockResponse().setBody(
                 """{"js":{"cmd":"ffmpeg http://cdn.example/live/1.m3u8?play_token=xyz"}}""",
@@ -186,7 +193,7 @@ class StalkerClientTest {
                     .readTimeout(2, TimeUnit.SECONDS)
                     .build()
             val hardenedClient = StalkerClient(httpClient = permissiveTransport)
-            server.enqueue(MockResponse().setBody("""{"js":{"token":"secret-token"}}"""))
+            enqueueHandshake("secret-token")
             repeat(4) {
                 server.enqueue(
                     MockResponse()
@@ -202,7 +209,7 @@ class StalkerClientTest {
             val session = hardenedClient.handshake(creds)
             val failure =
                 assertFailsWith<StalkerClientException> {
-                    hardenedClient.account(creds, session)
+                    hardenedClient.categories(creds, session, StalkerContentType.LIVE)
                 }
 
             assertEquals(StalkerFailureReason.NETWORK, failure.reason)
@@ -216,12 +223,13 @@ class StalkerClientTest {
     fun `a transient 429 is retried within the budget`() {
         val retrying = StalkerClient(retryDelayMillis = 0)
         server.enqueue(MockResponse().setResponseCode(429))
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"abc123"}}"""))
+        enqueueHandshake("abc123")
 
         val session = retrying.handshake(credentials())
 
         assertEquals("abc123", session.token)
-        assertEquals(2, server.requestCount)
+        // The refused attempt, the retry, and the profile announced with the new token.
+        assertEquals(3, server.requestCount)
     }
 
     @Test
@@ -251,7 +259,7 @@ class StalkerClientTest {
 
     @Test
     fun `artwork urls carrying credentials or queries are dropped`() {
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"t"}}"""))
+        enqueueHandshake("t")
         server.enqueue(
             MockResponse().setBody(
                 """
@@ -279,7 +287,7 @@ class StalkerClientTest {
 
     @Test
     fun `a bad screenshot falls back to a valid cover`() {
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"t"}}"""))
+        enqueueHandshake("t")
         server.enqueue(
             MockResponse().setBody(
                 """
@@ -303,7 +311,7 @@ class StalkerClientTest {
     fun `a portal without a scheme is warned about once, without naming it`() {
         val warnings = mutableListOf<String>()
         val warningClient = StalkerClient(onInsecurePortal = { warnings += it })
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"t"}}"""))
+        enqueueHandshake("t")
         server.enqueue(MockResponse().setBody("""{"js":{"tariff_plan":"basic"}}"""))
         val creds =
             StalkerCredentials(
@@ -324,7 +332,7 @@ class StalkerClientTest {
     fun `a portal with an explicit scheme is not warned about`() {
         val warnings = mutableListOf<String>()
         val warningClient = StalkerClient(onInsecurePortal = { warnings += it })
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"t"}}"""))
+        enqueueHandshake("t")
 
         warningClient.handshake(credentials())
 
@@ -338,7 +346,7 @@ class StalkerClientTest {
         // words — "portal response exceeded safety limit" contains four of them — so a one-character
         // token makes the leak assertions below fail on the error message's own prose rather than on
         // anything having leaked.
-        server.enqueue(MockResponse().setBody("""{"js":{"token":"zqx9token"}}"""))
+        enqueueHandshake("zqx9token")
         val oversizedBody = """{"js":{"padding":"${"x".repeat(128)}"}}"""
         repeat(4) {
             server.enqueue(MockResponse().setChunkedBody(oversizedBody, 7))
@@ -348,7 +356,7 @@ class StalkerClientTest {
         val session = hardenedClient.handshake(creds)
         val failure =
             assertFailsWith<StalkerClientException> {
-                hardenedClient.account(creds, session)
+                hardenedClient.categories(creds, session, StalkerContentType.LIVE)
             }
 
         assertEquals(StalkerFailureReason.MALFORMED, failure.reason)
@@ -356,5 +364,116 @@ class StalkerClientTest {
         val rendered = failure.toString() + " " + failure.message.orEmpty()
         assertFalse(rendered.contains(creds.macAddress))
         assertFalse(rendered.contains(session.token))
+    }
+
+    @Test
+    fun `a section the portal does not have is empty, not a crash`() {
+        // Gson's getAsJsonObject is a cast, so both of these used to end the whole sign-in.
+        for (answer in listOf("""{"js":false}""", """{"js":[]}""")) {
+            enqueueHandshake("t")
+            server.enqueue(MockResponse().setBody(answer))
+
+            val creds = credentials()
+            val session = client.handshake(creds)
+            val page = client.page(creds, session, StalkerContentType.SERIES, categoryId = null, page = 1)
+
+            assertTrue(page.items.isEmpty())
+        }
+    }
+
+    @Test
+    fun `a handshake answered with false is an unknown MAC`() {
+        // Only the first layout exists; the 404s of the others must not hide what it said.
+        server.enqueue(MockResponse().setBody("""{"js":false}"""))
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(404)) }
+
+        val failure = assertFailsWith<StalkerClientException> { client.handshake(credentials()) }
+
+        assertEquals(StalkerFailureReason.UNAUTHORISED, failure.reason)
+    }
+
+    @Test
+    fun `a refused profile does not undo an accepted handshake`() {
+        server.enqueue(MockResponse().setBody("""{"js":{"token":"abc"}}"""))
+        server.enqueue(MockResponse().setResponseCode(404))
+
+        assertEquals("abc", client.handshake(credentials()).token)
+    }
+
+    @Test
+    fun `the account is asked for where the protocol serves it, then where it used to be`() {
+        enqueueHandshake("t")
+        server.enqueue(MockResponse().setBody("""{"js":false}"""))
+        server.enqueue(MockResponse().setBody("""{"js":{"tariff_plan":"basic","blocked":"1"}}"""))
+
+        val creds = credentials()
+        val account = client.account(creds, client.handshake(creds))
+
+        assertTrue(account.blocked, "an explicit block still has to be reported")
+        assertEquals("basic", account.tariffPlan)
+        repeat(2) { server.takeRequest() }
+        assertContains(server.takeRequest().path.orEmpty(), "type=account_info")
+        assertContains(server.takeRequest().path.orEmpty(), "type=stb")
+    }
+
+    @Test
+    fun `an account the portal will not describe does not end the sign-in`() {
+        enqueueHandshake("t")
+        repeat(6) { server.enqueue(MockResponse().setBody("Authorization failed.")) }
+
+        val creds = credentials()
+        val account = client.account(creds, client.handshake(creds))
+
+        assertTrue(account.authenticated)
+        assertFalse(account.blocked)
+        assertNull(account.expiryDate)
+    }
+
+    @Test
+    fun `a live channel keeps its genre and its logo`() {
+        enqueueHandshake("t")
+        server.enqueue(
+            MockResponse().setBody(
+                """
+                {"js":{"total_items":"4","data":[
+                  {"id":"1","name":"A","cmd":"c","tv_genre_id":"7","logo":"http://img.example/a.png"},
+                  {"id":"2","name":"B","cmd":"c","tv_genre_id":7,"logo":"/stalker_portal/misc/logos/320/b.png"},
+                  {"id":"3","name":"C","cmd":"c","genre_id":"8","logo":"c.png"},
+                  {"id":"4","name":"D","cmd":"c","category_id":"9","logo":"file:c.png"}
+                ]}}
+                """.trimIndent(),
+            ),
+        )
+
+        val creds = credentials()
+        val items = client.page(creds, client.handshake(creds), StalkerContentType.LIVE, null, 1).items
+
+        assertEquals(listOf("7", "7", "8", "9"), items.map { it.categoryId })
+        val origin = server.url("/").toString()
+        assertEquals(
+            listOf(
+                "http://img.example/a.png",
+                "${origin}stalker_portal/misc/logos/320/b.png",
+                "${origin}stalker_portal/misc/logos/320/c.png",
+                null,
+            ),
+            items.map { it.artworkUrl },
+        )
+    }
+
+    @Test
+    fun `a film's category is not taken from a channel field`() {
+        enqueueHandshake("t")
+        server.enqueue(
+            MockResponse().setBody(
+                """{"js":{"data":[{"id":"1","name":"A","tv_genre_id":"7","category_id":"3"}]}}""",
+            ),
+        )
+
+        val creds = credentials()
+        val item =
+            client.page(creds, client.handshake(creds), StalkerContentType.MOVIE, null, 1).items.single()
+
+        assertEquals("3", item.categoryId)
     }
 }

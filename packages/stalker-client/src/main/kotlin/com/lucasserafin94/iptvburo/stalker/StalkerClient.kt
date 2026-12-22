@@ -87,35 +87,80 @@ class StalkerClient(
             val result =
                 runCatching { requestJson(url, credentials.portalUrl, mac, token = null) }
                     .getOrElse { error ->
-                        lastFailure = error as? StalkerClientException
-                            ?: StalkerClientException(StalkerFailureReason.NETWORK, "handshake failed", error)
+                        lastFailure =
+                            lastFailure.orMoreTelling(
+                                error as? StalkerClientException
+                                    ?: StalkerClientException(StalkerFailureReason.NETWORK, "handshake failed", error),
+                            )
                         continue
                     }
-            val token =
-                result.getAsJsonObject("js")?.get("token")?.takeIf { !it.isJsonNull }?.asString
-            if (!token.isNullOrBlank()) {
+            // An unknown MAC is answered with `"js":false` by some portals, so the member is read
+            // rather than cast.
+            val token = result.jsObject()?.optString("token")
+            if (token != null) {
+                announceProfile(base, credentials.portalUrl, mac, token)
                 return StalkerSession(
                     token = token,
                     expiresAtEpochMillis = System.currentTimeMillis() + TOKEN_LIFETIME_MILLIS,
                 )
             }
             lastFailure =
-                StalkerClientException(
-                    StalkerFailureReason.UNAUTHORISED,
-                    "portal returned no token",
+                lastFailure.orMoreTelling(
+                    StalkerClientException(
+                        StalkerFailureReason.UNAUTHORISED,
+                        "portal returned no token",
+                    ),
                 )
         }
         throw lastFailure
             ?: StalkerClientException(StalkerFailureReason.NETWORK, "portal unreachable")
     }
 
-    /** Reads subscription state. Also the cheapest way to confirm the token still works. */
+    /**
+     * Sends `get_profile`, which many portals want before they honour a new token.
+     *
+     * The answer is not needed and a failure is not a verdict: a portal that does not serve the
+     * action still serves its catalogue.
+     */
+    private fun announceProfile(
+        base: HttpUrl,
+        portalUrl: String,
+        mac: String,
+        token: String,
+    ) {
+        val url =
+            base.newBuilder()
+                .addQueryParameter("type", "stb")
+                .addQueryParameter("action", "get_profile")
+                .addQueryParameter("JsHttpRequest", "1-xml")
+                .build()
+        runCatching { requestJson(url, portalUrl, mac, token) }
+    }
+
+    /**
+     * Reads subscription state.
+     *
+     * The answer is informative, so a portal that will not give it does not end the sign-in: the
+     * account comes back with nothing known about it, and only an explicit `blocked` stops anybody.
+     * A token that does not work is found by the first catalogue request.
+     */
     fun account(
         credentials: StalkerCredentials,
         session: StalkerSession,
     ): StalkerAccount {
-        val js = call(credentials, session, "stb", "get_main_info").getAsJsonObject("js")
-            ?: throw StalkerClientException(StalkerFailureReason.MALFORMED, "missing js")
+        val js =
+            ACCOUNT_REQUEST_TYPES.firstNotNullOfOrNull { type ->
+                try {
+                    call(credentials, session, type, "get_main_info").jsObject()
+                } catch (_: StalkerClientException) {
+                    null
+                }
+            } ?: return StalkerAccount(
+                authenticated = true,
+                expiryDate = null,
+                tariffPlan = null,
+                blocked = false,
+            )
         val blocked = js.optString("blocked")?.let { it == "1" || it.equals("true", true) } ?: false
         return StalkerAccount(
             authenticated = true,
@@ -165,7 +210,8 @@ class StalkerClient(
                         put("sortby", "added")
                     },
             )
-        val js = payload.getAsJsonObject("js") ?: return StalkerPage(emptyList(), 0)
+        // A portal without this module answers `"js":false` or `"js":[]`: nothing here, not an error.
+        val js = payload.jsObject() ?: return StalkerPage(emptyList(), 0)
         val data = js.get("data")?.takeIf { it.isJsonArray }?.asJsonArray ?: return StalkerPage(emptyList(), 0)
         val total = js.optString("total_items")?.toIntOrNull() ?: data.size()
         val items =
@@ -177,12 +223,14 @@ class StalkerClient(
                     providerId = id,
                     name = name,
                     contentType = contentType,
-                    categoryId = obj.optString("category_id") ?: obj.optString("genre_id"),
+                    categoryId = contentType.categoryFields().firstNotNullOfOrNull { obj.optString(it) },
                     artworkUrl =
                         obj.optString("screenshot_uri")?.sanitizeArtworkUrl()
-                            ?: obj.optString("cover")?.sanitizeArtworkUrl(),
+                            ?: obj.optString("cover")?.sanitizeArtworkUrl()
+                            ?: obj.optString("logo")?.resolveLogo(credentials.portalUrl)?.sanitizeArtworkUrl(),
                     year = obj.optString("year")?.take(4)?.toIntOrNull(),
-                    rating = obj.optString("rating_imdb")?.toDoubleOrNull(),
+                    // IMDb scores out of ten and the catalogue keeps five, as the Xtream parser does.
+                    rating = obj.optString("rating_imdb")?.toDoubleOrNull()?.let { it / 2.0 },
                     command = obj.optString("cmd"),
                 )
             }
@@ -214,7 +262,7 @@ class StalkerClient(
                 extraParams = mapOf("cmd" to command, "forced_storage" to "0", "disable_ad" to "0"),
             )
         val resolved =
-            payload.getAsJsonObject("js")?.optString("cmd")
+            payload.jsObject()?.optString("cmd")
                 ?: throw StalkerClientException(StalkerFailureReason.MALFORMED, "no playback command")
         return extractUrl(resolved)
             ?: throw StalkerClientException(StalkerFailureReason.MALFORMED, "command has no url")
@@ -241,8 +289,11 @@ class StalkerClient(
             val result =
                 runCatching { requestJson(builder.build(), credentials.portalUrl, mac, session.token) }
                     .getOrElse { error ->
-                        lastFailure = error as? StalkerClientException
-                            ?: StalkerClientException(StalkerFailureReason.NETWORK, "request failed", error)
+                        lastFailure =
+                            lastFailure.orMoreTelling(
+                                error as? StalkerClientException
+                                    ?: StalkerClientException(StalkerFailureReason.NETWORK, "request failed", error),
+                            )
                         continue
                     }
             return result
@@ -415,6 +466,19 @@ class StalkerClient(
         return parsed.newBuilder().encodedPath("/c/").build().toString()
     }
 
+    /**
+     * A channel logo as an address: portals send one whole, as a path, or as a bare file name that
+     * lives in the middleware's own logo folder.
+     */
+    private fun String.resolveLogo(portalUrl: String): String? {
+        val value = trim()
+        if (value.toHttpUrlOrNull() != null) return value
+        // Any other scheme is refused here rather than read as a file name.
+        if (':' in value) return null
+        val path = if ('/' in value) value.trimStart('/') else PORTAL_LOGO_PATH + value
+        return referer(portalUrl).toHttpUrlOrNull()?.resolve("/$path")?.toString()
+    }
+
     private fun requireMac(raw: String): String =
         StalkerMacAddress.normalise(raw)
             ?: throw StalkerClientException(StalkerFailureReason.UNAUTHORISED, "invalid MAC address")
@@ -446,6 +510,15 @@ class StalkerClient(
         const val STB_USER_AGENT =
             "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) " +
                 "MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
+
+        /**
+         * Where `get_main_info` is served. `account_info` is the protocol's own place for it; `stb`
+         * is what this client used to ask, kept because a portal somewhere may answer only there.
+         */
+        val ACCOUNT_REQUEST_TYPES = listOf("account_info", "stb")
+
+        /** The folder Ministra serves channel logos from, at the size a card needs. */
+        const val PORTAL_LOGO_PATH = "stalker_portal/misc/logos/320/"
 
         /** Portals do not advertise a lifetime; ten minutes keeps a session fresh cheaply. */
         const val TOKEN_LIFETIME_MILLIS = 10 * 60 * 1_000L
@@ -519,6 +592,30 @@ private fun StalkerContentType.portalType(): String =
         StalkerContentType.MOVIE -> "vod"
         StalkerContentType.SERIES -> "series"
     }
+
+/**
+ * Where an item names its category, the likeliest first.
+ *
+ * A channel calls it `tv_genre_id`. Without that name every live category is empty, a PIN on one
+ * locks nothing and Kids mode hides every channel.
+ */
+private fun StalkerContentType.categoryFields(): List<String> =
+    when (this) {
+        StalkerContentType.LIVE -> listOf("tv_genre_id", "genre_id", "category_id")
+        StalkerContentType.MOVIE, StalkerContentType.SERIES -> listOf("category_id", "genre_id")
+    }
+
+/** The `js` member every answer wraps its payload in, or null when it is `false`, `[]` or absent. */
+private fun JsonObject.jsObject(): JsonObject? = get("js") as? JsonObject
+
+/**
+ * The failure worth reporting once every endpoint layout has been tried.
+ *
+ * Only one layout exists on a given portal, so the others end in a 404. A refusal from the one that
+ * exists says what is wrong; a later "not found" must not cover it.
+ */
+private fun StalkerClientException?.orMoreTelling(next: StalkerClientException): StalkerClientException =
+    this?.takeIf { it.reason == StalkerFailureReason.UNAUTHORISED } ?: next
 
 /** Reads a field as a string regardless of whether the portal encoded it as a number. */
 private fun JsonObject.optString(name: String): String? =

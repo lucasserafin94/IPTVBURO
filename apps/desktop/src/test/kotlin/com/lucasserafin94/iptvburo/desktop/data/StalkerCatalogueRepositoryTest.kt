@@ -1,10 +1,21 @@
 package com.lucasserafin94.iptvburo.desktop.data
 
+import com.lucasserafin94.iptvburo.desktop.security.XtreamLoginInput
+import com.lucasserafin94.iptvburo.stalker.StalkerClient
+import com.lucasserafin94.iptvburo.stalker.StalkerClientException
+import com.lucasserafin94.iptvburo.stalker.StalkerFailureReason
+import com.lucasserafin94.iptvburo.xtream.XtreamContentType
 import java.nio.file.Path
 import kotlin.io.path.readText
 import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 
 /**
  * A Stalker portal answering the questions the app asks of any subscription.
@@ -105,5 +116,106 @@ class StalkerCatalogueRepositoryTest {
             body.contains("allowed.isNotEmpty()"),
             "an unfiled item must not pass Kids mode",
         )
+    }
+
+    /** A portal answering by `type/action`; anything it was not told about is a 404. */
+    private fun <T> withPortal(
+        answers: Map<String, String>,
+        block: (StalkerCatalogueRepository) -> T,
+    ): T {
+        val server = MockWebServer()
+        server.dispatcher =
+            object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val url = requireNotNull(request.requestUrl)
+                    val page = url.queryParameter("p")
+                    val key = "${url.queryParameter("type")}/${url.queryParameter("action")}"
+                    val body = if (page != null && page != "1") """{"js":{"data":[]}}""" else answers[key]
+                    return if (body == null) MockResponse().setResponseCode(404) else MockResponse().setBody(body)
+                }
+            }
+        return try {
+            server.start()
+            val repository = StalkerCatalogueRepository(StalkerClient(retryDelayMillis = 0))
+            block(repository.also { portal = server.url("/").toString() })
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    private var portal = ""
+
+    private fun StalkerCatalogueRepository.signIn() =
+        authenticateAndLoadInitial(
+            XtreamLoginInput(
+                server = portal.toCharArray(),
+                username = "00:1A:79:AB:CD:EF".toCharArray(),
+                password = CharArray(0),
+                stalkerPortal = true,
+            ),
+        ) { _, _ -> }
+
+    private val liveOnly =
+        mapOf(
+            "stb/handshake" to """{"js":{"token":"t"}}""",
+            "account_info/get_main_info" to """{"js":{"blocked":"0"}}""",
+            "itv/get_genres" to """{"js":[{"id":"7","title":"Sports"},{"id":"9","title":"Adult"}]}""",
+            "itv/get_ordered_list" to
+                """
+                {"js":{"data":[
+                  {"id":"1","name":"One","cmd":"c","tv_genre_id":"7"},
+                  {"id":"2","name":"Two","cmd":"c","tv_genre_id":"9"},
+                  {"id":"3","name":"Three","cmd":"c"}
+                ]}}
+                """.trimIndent(),
+            "vod/get_categories" to """{"js":false}""",
+            "vod/get_ordered_list" to """{"js":false}""",
+        )
+
+    @Test
+    fun `a portal without films or series still opens with its channels`() {
+        // Films answer `false` and series is not there at all; both used to end the login.
+        withPortal(liveOnly) { repository ->
+            val summary = repository.signIn()
+
+            assertEquals(3, summary.loadedItemCount)
+            assertFalse(
+                XtreamContentType.SERIES in summary.loadedContentTypes,
+                "a section that failed is left out, so opening its tab asks again",
+            )
+        }
+    }
+
+    @Test
+    fun `a portal that gives nothing fails the login`() {
+        withPortal(mapOf("stb/handshake" to """{"js":{"token":"t"}}""")) { repository ->
+            assertFailsWith<StalkerClientException> { repository.signIn() }
+        }
+    }
+
+    @Test
+    fun `a blocked subscription is reported as blocked`() {
+        val blocked = liveOnly + ("account_info/get_main_info" to """{"js":{"blocked":"1"}}""")
+        withPortal(blocked) { repository ->
+            val failure = assertFailsWith<StalkerClientException> { repository.signIn() }
+            assertEquals(StalkerFailureReason.BLOCKED, failure.reason)
+        }
+    }
+
+    @Test
+    fun `a locked live category hides its channels and the ones filed nowhere`() {
+        withPortal(liveOnly) { repository ->
+            repository.signIn()
+
+            fun names(locked: Set<String>, category: String? = null) =
+                repository
+                    .page(XtreamContentType.LIVE, category, "", 0, lockedCategoryIds = locked)
+                    .items
+                    .map { it.name }
+
+            assertEquals(listOf("One"), names(emptySet(), category = "7"))
+            assertEquals(listOf("One", "Two", "Three"), names(emptySet()))
+            assertEquals(listOf("One"), names(setOf("9")))
+        }
     }
 }

@@ -9,8 +9,10 @@ import com.lucasserafin94.iptvburo.domain.model.LibraryCandidate
 import com.lucasserafin94.iptvburo.domain.model.MatchKind
 import com.lucasserafin94.iptvburo.stalker.StalkerCatalogItem
 import com.lucasserafin94.iptvburo.stalker.StalkerClient
+import com.lucasserafin94.iptvburo.stalker.StalkerClientException
 import com.lucasserafin94.iptvburo.stalker.StalkerContentType
 import com.lucasserafin94.iptvburo.stalker.StalkerCredentials
+import com.lucasserafin94.iptvburo.stalker.StalkerFailureReason
 import com.lucasserafin94.iptvburo.stalker.StalkerSession
 import com.lucasserafin94.iptvburo.xtream.XtreamAccount
 import com.lucasserafin94.iptvburo.xtream.XtreamCatalogItem
@@ -83,6 +85,9 @@ class StalkerCatalogueRepository(
         val credential = StalkerCredentials(portalUrl = portal, macAddress = mac)
         val opened = client.handshake(credential)
         val account = client.account(credential, opened)
+        if (account.blocked) {
+            throw StalkerClientException(StalkerFailureReason.BLOCKED, "portal blocked the subscription")
+        }
 
         synchronized(lock) {
             credentials = credential
@@ -96,12 +101,22 @@ class StalkerCatalogueRepository(
             commands.clear()
         }
 
+        // A portal without one of the modules still has the others, so a section that fails is left
+        // out — opening its tab asks again — and only a portal that gives nothing fails the login.
+        var firstFailure: StalkerClientException? = null
         XtreamContentType.entries.forEachIndexed { index, contentType ->
             onProgress(
                 0.2f + 0.8f * index / XtreamContentType.entries.size,
                 SessionXtreamRepository.XtreamLoadStage.Categories(contentType),
             )
-            loadCatalog(contentType)
+            try {
+                loadCatalog(contentType)
+            } catch (error: StalkerClientException) {
+                firstFailure = firstFailure ?: error
+            }
+        }
+        firstFailure?.let { failure ->
+            if (synchronized(lock) { catalogue.values.all { it.isEmpty() } }) throw failure
         }
 
         return summary()
@@ -304,6 +319,14 @@ class StalkerCatalogueRepository(
         lockedCategoryIds: Set<String>,
     ): Boolean {
         if (item.categoryIds.any { it in lockedCategoryIds }) return false
+        if (item.contentType == XtreamContentType.LIVE && lockedCategoryIds.isNotEmpty()) {
+            // A channel filed under no category the portal listed could belong to the locked one, so
+            // while a live category is locked it stays behind the PIN with it.
+            val known = synchronized(lock) { categoriesByType[item.contentType].orEmpty() }
+            if (known.any { it.providerId in lockedCategoryIds } && known.none { it.providerId in item.categoryIds }) {
+                return false
+            }
+        }
         if (!kidsMode) return true
         // In Kids mode a category has to be known and permitted, so an item filed nowhere stays
         // out. Anything else lets an unfiled adult title through the one mode meant to stop it.
