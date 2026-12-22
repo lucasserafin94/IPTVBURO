@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.PushbackInputStream
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
@@ -709,7 +710,7 @@ class XtreamClient(
                     maximumResponseBytes.toLong(),
                 )
             return try {
-                consume(bounded)
+                consume(bounded.requireContent())
             } catch (error: CatalogByteLimitExceededException) {
                 throw XtreamClientException(
                     XtreamFailureReason.RESPONSE_TOO_LARGE,
@@ -738,6 +739,21 @@ class XtreamClient(
                 )
             }
         }
+    }
+
+    /**
+     * A complete answer with nothing in it, which some panels send for a section they do not have.
+     *
+     * Told apart here because the JSON reader reports it with the same exception as a download that
+     * was cut off, and only the second one is a connection problem.
+     */
+    private fun InputStream.requireContent(): InputStream {
+        val content = PushbackInputStream(this)
+        var first = content.read()
+        while (first >= 0 && first.toChar().isWhitespace()) first = content.read()
+        if (first < 0) throw invalidResponse("The Xtream catalog response was empty.")
+        content.unread(first)
+        return content
     }
 
     private fun JsonElement?.parseEpisodes(

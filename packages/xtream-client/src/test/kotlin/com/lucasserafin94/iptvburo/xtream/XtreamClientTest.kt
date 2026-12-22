@@ -787,6 +787,29 @@ class XtreamClientTest {
         )
     }
 
+    /** Sign-in leaves such a section uncategorised; reported as the network, it failed instead. */
+    @Test
+    fun `an answer with nothing in it is the provider's, a connection dropped before it is not`() {
+        fun reasonFor(response: MockResponse, request: () -> Unit): XtreamFailureReason {
+            server.enqueue(response)
+            return assertThrows(XtreamClientException::class.java) { request() }.reason
+        }
+        val categories = { client.categories(credentials(), XtreamContentType.SERIES); Unit }
+        val catalogue = { client.catalog(credentials(), XtreamContentType.SERIES); Unit }
+
+        for (request in listOf(categories, catalogue)) {
+            assertEquals(XtreamFailureReason.INVALID_RESPONSE, reasonFor(MockResponse().setBody(""), request))
+            assertEquals(XtreamFailureReason.INVALID_RESPONSE, reasonFor(MockResponse().setBody("\r\n"), request))
+            assertEquals(
+                XtreamFailureReason.NETWORK,
+                reasonFor(
+                    MockResponse().setHeader("Content-Length", "200").setSocketPolicy(SocketPolicy.DISCONNECT_AT_END),
+                    request,
+                ),
+            )
+        }
+    }
+
     @Test
     fun `authenticate reads the clock the panel runs on`() {
         fun zoneOf(serverInfo: String) =
