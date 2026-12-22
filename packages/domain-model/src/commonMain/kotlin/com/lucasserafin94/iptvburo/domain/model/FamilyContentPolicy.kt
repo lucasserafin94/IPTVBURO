@@ -8,9 +8,6 @@ package com.lucasserafin94.iptvburo.domain.model
 object FamilyContentPolicy {
     private val blockedTokens =
         setOf(
-            "18+",
-            // Both orders, because provider lists carry both and only one was here.
-            "+18",
             "adult",
             "adults",
             // The Portuguese was missing while the English was here, so a Brazilian list — where
@@ -33,15 +30,12 @@ object FamilyContentPolicy {
     fun isExplicitAdultLabel(value: String?): Boolean {
         val normalized = value.normalizedSafetyWords()
         if (normalized.isBlank()) return false
+        if (ADULT_AGE_MARK.containsMatchIn(normalized)) return true
         val words = normalized.split(' ')
         return blockedTokens.any { token ->
-            if (token == "18+" || token == "+18") {
-                normalized.contains(token)
-            } else {
-                // The plural too, so a list writing "Eroticos" is caught without every form being
-                // spelled out here.
-                words.any { word -> word == token || (word.endsWith("s") && word.dropLast(1) == token) }
-            }
+            // The plural too, so a list writing "Eroticos" is caught without every form being
+            // spelled out here.
+            words.any { word -> word == token || (word.endsWith("s") && word.dropLast(1) == token) }
         }
     }
 
@@ -111,6 +105,14 @@ object FamilyContentPolicy {
      * page turn — and a page is turned on every keystroke in the search box.
      */
     private val COMBINING_MARKS = Regex("""\p{M}+""")
+
+    /**
+     * "18+" and "+18", because provider lists carry both.
+     *
+     * Not as part of a longer number: "Lançamentos 2018+" is a year and "+180 canais" a count. Nor
+     * only as a word of its own, since lists also write "XXX+18" and "Filmes+18".
+     */
+    private val ADULT_AGE_MARK = Regex("(^|[^0-9])18[+]|[+]18([^0-9]|$)")
 
     private val NON_WORD_RUNS = Regex("[^a-z0-9+]+")
 }
