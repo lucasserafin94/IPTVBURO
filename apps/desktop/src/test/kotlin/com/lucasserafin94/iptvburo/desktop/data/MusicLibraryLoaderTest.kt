@@ -53,6 +53,36 @@ class MusicLibraryLoaderTest {
         assertTrue(library.tracks.all { track -> track.id.startsWith("music:") })
     }
 
+    @Test
+    fun `an imported file keeps its own songs and comes back with the library`() {
+        val loader = MusicLibraryLoader()
+        val own = writePlaylist()
+        val second =
+            writePlaylist(
+                """
+                #EXTM3U
+                #EXTINF:200 group-title="Jazz",Miles Davis - So What
+                https://media.example.invalid/9.mp3
+                """.trimIndent(),
+            )
+        val imported = assertNotNull(loader.loadImported(second))
+        val ids = imported.tracks.map(MusicTrack::id)
+
+        val afterRestart = assertNotNull(MusicLibraryLoader().loadWithImports(own, listOf(second.toString())))
+
+        assertEquals(5, afterRestart.tracks.size)
+        assertEquals(listOf("So What"), afterRestart.tracks.filter { it.id in ids }.map(MusicTrack::title))
+        assertEquals("Time", afterRestart.tracks.single { it.id == "music:0" }.title)
+        // Importing the same file again adds nothing twice.
+        assertEquals(5, loader.merge(afterRestart, imported).tracks.size)
+    }
+
+    @Test
+    fun `an imported file that has gone leaves the library as it was`() {
+        val library = assertNotNull(MusicLibraryLoader().loadWithImports(writePlaylist(), listOf("absent.m3u")))
+        assertEquals(4, library.tracks.size)
+    }
+
     /**
      * The file is the user's own and may have been moved since they chose it. That must leave the
      * app with no music rather than with an exception on the startup path.

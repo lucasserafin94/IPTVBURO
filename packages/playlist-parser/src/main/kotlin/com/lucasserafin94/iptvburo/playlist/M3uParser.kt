@@ -288,80 +288,36 @@ class M3uParser(
         input: InputStream,
         warnings: CappedWarningList,
     ): Reader {
-        val probe = ByteArray(ENCODING_PROBE_SIZE)
-        var probeLength = 0
-        var reachedEndOfInput = false
-        while (probeLength < probe.size) {
-            val count = input.read(probe, probeLength, probe.size - probeLength)
-            if (count == -1) {
-                reachedEndOfInput = true
-                break
-            }
-            if (count == 0) {
-                val value = input.read()
-                if (value == -1) {
-                    reachedEndOfInput = true
-                    break
-                }
-                probe[probeLength] = value.toByte()
-                probeLength += 1
-            } else {
-                probeLength += count
-            }
-        }
-        var remainderInput = input
-        if (!reachedEndOfInput && probeLength == probe.size) {
-            val lookahead = input.read()
-            if (lookahead == -1) {
-                reachedEndOfInput = true
-            } else {
-                remainderInput =
-                    SequenceInputStream(
-                        ByteArrayInputStream(byteArrayOf(lookahead.toByte())),
-                        input,
-                    )
-            }
+        val start = ByteArray(UTF8_BOM_BYTES.size)
+        var startLength = 0
+        while (startLength < start.size) {
+            val value = input.read()
+            if (value == -1) break
+            start[startLength] = value.toByte()
+            startLength += 1
         }
 
-        val bom =
-            when {
-                probe.hasPrefix(probeLength, UTF8_BOM_BYTES) ->
-                    BomEncoding(UTF8_BOM_BYTES.size, StandardCharsets.UTF_8)
-
-                probe.hasPrefix(probeLength, UTF16_LE_BOM_BYTES) ->
-                    BomEncoding(UTF16_LE_BOM_BYTES.size, StandardCharsets.UTF_16LE)
-
-                probe.hasPrefix(probeLength, UTF16_BE_BOM_BYTES) ->
-                    BomEncoding(UTF16_BE_BOM_BYTES.size, StandardCharsets.UTF_16BE)
-
-                else -> null
-            }
-        if (bom != null) {
-            return strictReader(
-                input = replay(probe, bom.byteCount, probeLength, remainderInput),
-                charset = bom.charset,
-            )
+        if (start.hasPrefix(startLength, UTF16_LE_BOM_BYTES)) {
+            return strictReader(replay(start, UTF16_LE_BOM_BYTES.size, startLength, input), StandardCharsets.UTF_16LE)
+        }
+        if (start.hasPrefix(startLength, UTF16_BE_BOM_BYTES)) {
+            return strictReader(replay(start, UTF16_BE_BOM_BYTES.size, startLength, input), StandardCharsets.UTF_16BE)
         }
 
-        val replayInput = replay(probe, 0, probeLength, remainderInput)
-        val warnFallback = {
-            warnings.addPriority(
-                warning(
-                    code = M3uWarningCode.WINDOWS_1252_FALLBACK,
-                    lineNumber = null,
-                    message =
-                        "The input was not valid UTF-8 and was decoded as Windows-1252.",
-                ),
-            )
-        }
-        return if (isStrictUtf8(probe, probeLength, reachedEndOfInput)) {
-            // Only the probe is known to be UTF-8. A large list whose first accented title comes
-            // after it must not lose the whole import to that one byte.
-            BufferedReader(Utf8OrWindows1252Reader(replayInput, warnFallback))
-        } else {
-            warnFallback()
-            InputStreamReader(replayInput, WINDOWS_1252)
-        }
+        // Byte by byte, not file by file: a list stitched together from several sources has one badly
+        // encoded name among thousands of good ones, and it must cost neither them nor the import.
+        val contentStart = if (start.hasPrefix(startLength, UTF8_BOM_BYTES)) UTF8_BOM_BYTES.size else 0
+        return BufferedReader(
+            Utf8OrWindows1252Reader(replay(start, contentStart, startLength, input)) {
+                warnings.addPriority(
+                    warning(
+                        code = M3uWarningCode.WINDOWS_1252_FALLBACK,
+                        lineNumber = null,
+                        message = "Text that was not valid UTF-8 was decoded as Windows-1252.",
+                    ),
+                )
+            },
+        )
     }
 
     /**
@@ -377,7 +333,7 @@ class M3uParser(
             StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
-        private val storage = ByteArray(UTF8_VALIDATION_BUFFER_SIZE)
+        private val storage = ByteArray(DECODING_BUFFER_SIZE)
         private val bytes = ByteBuffer.wrap(storage).apply { limit(0) }
         private var ended = false
         private var fellBack = false
@@ -441,27 +397,6 @@ class M3uParser(
             remainder,
         )
 
-    private fun isStrictUtf8(
-        bytes: ByteArray,
-        length: Int,
-        endOfInput: Boolean,
-    ): Boolean {
-        val decoder =
-            StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-        val input = ByteBuffer.wrap(bytes, 0, length)
-        val output = CharBuffer.allocate(UTF8_VALIDATION_BUFFER_SIZE)
-        while (true) {
-            val result = decoder.decode(input, output, endOfInput)
-            when {
-                result.isError -> return false
-                result.isOverflow -> output.clear()
-                result.isUnderflow -> return true
-            }
-        }
-    }
-
     private fun ByteArray.hasPrefix(
         availableLength: Int,
         expected: ByteArray,
@@ -503,6 +438,7 @@ class M3uParser(
                 .flatMap { value -> value.split(',', ';').asSequence() }
                 .map(String::trim)
                 .filter(String::isNotEmpty)
+                .map(::repairUri)
                 .distinct()
                 // These URLs are fetched later by whatever imports the playlist, so they are held
                 // to the same rule as stream URIs: plain http/https with a host. Anything else —
@@ -628,9 +564,7 @@ class M3uParser(
         warnings: MutableList<M3uWarning>,
     ): ParsedStream? {
         val pipeIndex = line.indexOf('|')
-        // A space in a file name is the one malformation common enough in real lists to repair.
-        val rawUri =
-            (if (pipeIndex >= 0) line.substring(0, pipeIndex) else line).trim().replace(" ", "%20")
+        val rawUri = repairUri((if (pipeIndex >= 0) line.substring(0, pipeIndex) else line).trim())
         val headerPayload =
             if (pipeIndex >= 0) {
                 line.substring(pipeIndex + 1)
@@ -683,6 +617,41 @@ class M3uParser(
         }
         return ParsedStream(uri = rawUri, requestHeaders = headers)
     }
+
+    /**
+     * Percent-encodes what [URI] refuses and every player accepts: spaces and brackets in a file
+     * name, `^` or a bare `%` in a password. An address that was valid comes back as it was.
+     */
+    private fun repairUri(value: String): String {
+        val scheme = value.indexOf("://")
+        if (scheme < 0) return value.replace(" ", "%20")
+        val authorityStart = scheme + 3
+        val authorityEnd =
+            value.indexOfAny(charArrayOf('/', '?', '#'), authorityStart).let { if (it < 0) value.length else it }
+        // The host keeps its brackets, which is how an IPv6 address is written.
+        val hostStart = maxOf(authorityStart, value.lastIndexOf('@', authorityEnd - 1) + 1)
+        val host = hostStart until authorityEnd
+        val queryStart = value.indexOf('?', authorityEnd).let { if (it < 0) value.length else it }
+        return buildString(value.length) {
+            value.forEachIndexed { index, character ->
+                val illegal =
+                    when (character) {
+                        ' ' -> true
+                        in "\"<>\\^`{}" -> index !in host
+                        // Legal in a query, and a provider may read them there as they are.
+                        '[', ']' -> index !in host && index < queryStart
+                        '%' -> index !in host && !value.hasHexPairAt(index + 1)
+                        else -> false
+                    }
+                if (illegal) append('%').append("%02X".format(character.code)) else append(character)
+            }
+        }
+    }
+
+    private fun String.hasHexPairAt(index: Int): Boolean =
+        index + 1 < length && this[index].isHexDigit() && this[index + 1].isHexDigit()
+
+    private fun Char.isHexDigit(): Boolean = this in '0'..'9' || this in 'a'..'f' || this in 'A'..'F'
 
     private fun parseHeaderDirective(
         payload: String,
@@ -1026,14 +995,8 @@ class M3uParser(
         val malformed: Boolean,
     )
 
-    private data class BomEncoding(
-        val byteCount: Int,
-        val charset: Charset,
-    )
-
     private companion object {
-        const val ENCODING_PROBE_SIZE = 1024 * 1024
-        const val UTF8_VALIDATION_BUFFER_SIZE = 4 * 1024
+        const val DECODING_BUFFER_SIZE = 4 * 1024
         const val UTF8_BOM = "\uFEFF"
         const val EXTM3U = "#EXTM3U"
         const val EXTINF = "#EXTINF:"

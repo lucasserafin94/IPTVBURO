@@ -80,6 +80,8 @@ data class Channel(
      * keeps none. Only Xtream panels report it; everywhere else it stays null.
      */
     val catchUpDays: Int? = null,
+    /** Hours the playlist moves this channel's guide by, from `tvg-shift`. */
+    val tvgShiftHours: Double? = null,
 ) {
     override fun toString(): String =
         "Channel(" +

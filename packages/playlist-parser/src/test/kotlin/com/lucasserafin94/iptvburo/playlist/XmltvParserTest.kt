@@ -93,6 +93,63 @@ class XmltvParserTest {
     }
 
     @Test
+    fun `a time without seconds, or with a colon in its offset, is read`() {
+        val expected = XmltvParser.parseXmltvTime("20261222183000 +0000")
+
+        assertEquals(expected, XmltvParser.parseXmltvTime("202612221930 +0100"))
+        assertEquals(expected, XmltvParser.parseXmltvTime("20261222193000 +01:00"))
+        assertEquals(expected, XmltvParser.parseXmltvTime("20261222153000 -03:00"))
+        assertEquals(expected, XmltvParser.parseXmltvTime("202612221830"))
+    }
+
+    private fun programme(
+        title: String,
+        channel: String = "c1",
+    ) = """<programme channel="$channel" start="20260824200000 +0000" stop="20260824210000 +0000"><title>$title</title></programme>"""
+
+    @Test
+    fun `a stray ampersand or an HTML entity does not end the guide`() {
+        val written =
+            listOf(
+                "Tom & Jerry" to "Tom & Jerry",
+                "R&B; ao vivo" to "R&B; ao vivo",
+                "Notícias&nbsp;da&nbsp;noite" to "Notícias\u00A0da\u00A0noite",
+                "Caf&eacute; &ndash; Edi&ccedil;&atilde;o" to "Café – Edição",
+                "Lilo &amp; Stitch &#233; &#xE9; &lt;3" to "Lilo & Stitch é é <3",
+                "&#99999999; &# &#x; &#0;" to "&#99999999; &# &#x; &#0;",
+                "<![CDATA[A & B &eacute;]]> & C" to "A & B &eacute; & C",
+                "fim &" to "fim &",
+            )
+
+        val programmes = parse(guide(written.joinToString("") { (xml, _) -> programme(xml, channel = "A&E") }))
+
+        assertEquals(written.map { it.second }, programmes.map { it.title })
+        assertEquals(setOf("A&E"), programmes.map { it.channelId }.toSet())
+    }
+
+    @Test
+    fun `repairing holds across buffer boundaries and in the encoding the file declares`() {
+        val titles = (0 until 4_000).map { "Programa ${"x".repeat(it % 13)} & João &agrave; $it" }
+        val xml =
+            """<?xml version="1.0" encoding="ISO-8859-1"?><tv>""" + titles.joinToString("") { programme(it) } + "</tv>"
+        val collected = mutableListOf<String>()
+
+        XmltvParser.parse(ByteArrayInputStream(xml.toByteArray(Charsets.ISO_8859_1))) { collected += it.title }
+
+        assertEquals(titles.map { it.replace("&agrave;", "à") }, collected)
+    }
+
+    @Test
+    fun `a UTF-16 guide is left as it is`() {
+        val xml = """<?xml version="1.0" encoding="UTF-16"?><tv>${programme("Lilo &amp; Stitch")}</tv>"""
+        val collected = mutableListOf<String>()
+
+        XmltvParser.parse(ByteArrayInputStream(xml.toByteArray(Charsets.UTF_16))) { collected += it.title }
+
+        assertEquals(listOf("Lilo & Stitch"), collected)
+    }
+
+    @Test
     fun `an impossible date is refused`() {
         // A thirteenth month throws out of LocalDateTime rather than returning.
         assertNull(XmltvParser.parseXmltvTime("20261324203000 +0000"))

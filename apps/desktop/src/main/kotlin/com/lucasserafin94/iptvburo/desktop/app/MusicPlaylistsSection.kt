@@ -468,7 +468,7 @@ private fun MusicExportWarningDialog(
             )
             Spacer(Modifier.height(BuroSpacing.Sm))
             Text(
-                text = "$sensitiveCount / $totalCount",
+                text = text.shareStrings.screens.musicExportRecognised.format(sensitiveCount, totalCount),
                 color = BuroColors.Primary,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,

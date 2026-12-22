@@ -406,6 +406,21 @@ class MusicPlaylistMapperTest {
     }
 
     @Test
+    fun `a repeated tvg-id still gives every track its own id`() {
+        val library =
+            MusicPlaylistMapper.toLibrary(
+                listOf("radio", "3", "radio", null, "radio").map { channel("Station", null, null).copy(tvgId = it) },
+                idPrefix = "music",
+            )
+
+        // The fourth has no tvg-id, and its position is the second one's tvg-id.
+        assertEquals(
+            listOf("music:radio", "music:3", "music:radio:2", "music:3:3", "music:radio:4"),
+            library.tracks.map(MusicTrack::id),
+        )
+    }
+
+    @Test
     fun `request headers survive into the music model`() {
         // The player needs the same headers the video path relies on, or the stream 403s.
         val playlist =

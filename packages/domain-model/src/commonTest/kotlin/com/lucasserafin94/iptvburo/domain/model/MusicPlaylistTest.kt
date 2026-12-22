@@ -162,6 +162,15 @@ class MusicPlaylistTest {
     // -----------------------------------------------------------------------------------------
 
     @Test
+    fun `an id stored twice is one row and one removal`() {
+        val library = MusicLibrary(tracks = listOf("a", "b").map { MusicTrack(id = it, title = it, artist = null, streamUri = "file:///$it") })
+        val saved = playlist(trackIds = listOf("a", "b", "a"))
+
+        assertEquals(listOf("a", "b"), saved.resolve(library).map(MusicTrack::id))
+        assertEquals(listOf("b"), saved.withTrackRemoved("a").trackIds)
+    }
+
+    @Test
     fun `resolving keeps playlist order rather than library order`() {
         val library =
             MusicLibrary(

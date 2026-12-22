@@ -3286,7 +3286,7 @@ class DesktopAppState(
             if (!xmltvGuideSource.isLoaded) return null to null
             val channel = selectedChannel ?: return null to null
             return xmltvGuideSource
-                .shortEpg(channel.tvgId)
+                .shortEpg(channel.tvgId, channel.tvgShiftHours)
                 .nowAndNext(System.currentTimeMillis() / 1_000L)
         }
 
@@ -3542,7 +3542,7 @@ class DesktopAppState(
             withContext(Dispatchers.IO) {
                 runCatching {
                     applyCorrections(
-                        musicLoader.load(Path.of(path)) ?: MusicLibrary.EMPTY,
+                        readMusicFiles(path, profileId) ?: MusicLibrary.EMPTY,
                         profileId,
                     )
                 }.getOrNull()
@@ -3557,6 +3557,16 @@ class DesktopAppState(
         musicLibrary = loaded ?: MusicLibrary.EMPTY
         reloadMusicUserData()
     }
+
+    /** The profile's own music file and the ones its playlists were imported from. */
+    private fun readMusicFiles(
+        path: String,
+        profileId: String?,
+    ): MusicLibrary? =
+        musicLoader.loadWithImports(
+            Path.of(path),
+            musicPlaylistStore.playlistsFor(profileId).mapNotNull(MusicPlaylist::importedFrom),
+        )
 
     /**
      * Overlays this profile's corrections onto a freshly parsed library.
@@ -3678,7 +3688,7 @@ class DesktopAppState(
         val rebuilt =
             withContext(Dispatchers.IO) {
                 runCatching {
-                    musicLoader.load(Path.of(path))?.let { parsed ->
+                    readMusicFiles(path, profileId)?.let { parsed ->
                         applyCorrections(parsed, profileId)
                     }
                 }.getOrNull()
@@ -5502,6 +5512,7 @@ class DesktopAppState(
                 name = copyName,
                 kind = MusicPlaylistKind.MANUAL,
                 trackIds = original.trackIds,
+                importedFrom = original.importedFrom,
             )
     }
 
@@ -5566,36 +5577,35 @@ class DesktopAppState(
     }
 
     /**
-     * Imports an M3U as a playlist, adding its tracks to the library for this session.
+     * Imports an M3U as a playlist, adding its tracks to the library.
      *
      * The imported entries are appended to the in-memory library so the playlist's ids resolve;
-     * nothing is written back to the user's own M3U file, which is theirs to edit.
+     * nothing is written back to the user's own M3U file, which is theirs to edit. Only the file's
+     * path is remembered, and [loadMusicLibrary] reads it again: the addresses inside can carry
+     * credentials.
      */
     suspend fun importMusicPlaylist(path: Path) {
         val profileId = activeProfileId ?: return
+        val source = path.toAbsolutePath().normalize()
+        // The profile's own file is in the library already, under the ids it has there.
+        val isOwnFile = activeProfile?.musicPlaylistPath?.let { Path.of(it).toAbsolutePath().normalize() } == source
         val imported =
             withContext(Dispatchers.IO) {
-                runCatching { musicLoader.load(path) }.getOrNull()
+                runCatching {
+                    val read = if (isOwnFile) musicLoader.load(source) else musicLoader.loadImported(source)
+                    read?.let { applyCorrections(it, profileId) }
+                }.getOrNull()
             } ?: return
-        if (imported.isEmpty) return
+        if (imported.isEmpty || activeProfileId != profileId) return
 
-        val existingIds = musicLibrary.tracks.map(MusicTrack::id).toSet()
-        val fresh = imported.tracks.filterNot { it.id in existingIds }
-        if (fresh.isNotEmpty()) {
-            val merged = musicLibrary.tracks + fresh
-            musicLibrary =
-                MusicLibrary(
-                    tracks = merged,
-                    artists = MusicPlaylistMapper.artistsFrom(merged),
-                    genres = MusicPlaylistMapper.genresFrom(merged),
-                )
-        }
+        musicLibrary = musicLoader.merge(musicLibrary, imported)
         musicPlaylists =
             musicPlaylistStore.create(
                 profileId = profileId,
                 name = path.fileName?.toString()?.substringBeforeLast('.').orEmpty().ifBlank { "M3U" },
                 kind = MusicPlaylistKind.IMPORTED,
                 trackIds = imported.tracks.map(MusicTrack::id),
+                importedFrom = source.toString().takeUnless { isOwnFile },
             )
     }
 

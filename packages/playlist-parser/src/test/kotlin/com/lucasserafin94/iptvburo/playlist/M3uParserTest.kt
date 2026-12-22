@@ -3,7 +3,6 @@ package com.lucasserafin94.iptvburo.playlist
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.nio.charset.Charset
-import java.nio.charset.MalformedInputException
 import java.nio.charset.StandardCharsets
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -134,7 +133,7 @@ class M3uParserTest {
             """
             #EXTM3U
             #EXTINF:-1,Broken
-            https://example.invalid/%zz/master.m3u8
+            https://[not-an-address/master.m3u8
             #EXTINF:-1,Valid
             https://example.invalid/valid.m3u8
             """.trimIndent()
@@ -216,8 +215,8 @@ class M3uParserTest {
     @Test
     fun `an oversized line is rejected without being read in full`() {
         // A ten-megabyte line. The old check measured the line after readLine() had already
-        // materialised it; the bounded reader must fail after the encoding probe (at most 1 MB)
-        // plus a handful of buffer refills, long before the line ends.
+        // materialised it; the bounded reader must fail after a handful of buffer refills, long
+        // before the line ends.
         val giantLine = "x".repeat(10 * 1024 * 1024)
         val playlist = "#EXTM3U\n$giantLine\nhttps://example.invalid/a.m3u8\n"
         val counting = CountingInputStream(ByteArrayInputStream(playlist.toByteArray(StandardCharsets.UTF_8)))
@@ -232,6 +231,36 @@ class M3uParserTest {
             "the giant line must not be read in full (read ${counting.bytesRead} bytes)",
             counting.bytesRead < 2L * 1024L * 1024L,
         )
+    }
+
+    @Test
+    fun `keeps addresses with characters a URI does not allow`() {
+        val addresses =
+            mapOf(
+                "http://example.invalid/live/user/p^ss%w0rd%/1.ts" to "http://example.invalid/live/user/p%5Ess%25w0rd%25/1.ts",
+                "http://example.invalid/Show [1080p] {b}.mkv" to "http://example.invalid/Show%20%5B1080p%5D%20%7Bb%7D.mkv",
+                "http://user:p^s%s@example.invalid/a.ts" to "http://user:p%5Es%25s@example.invalid/a.ts",
+                "http://example.invalid/get.php?password=100%&id[]=1" to "http://example.invalid/get.php?password=100%25&id[]=1",
+                // Already valid: the address must not change under what was stored against it.
+                "http://[2001:db8::1]:8080/a%20b.ts?q=%5B" to "http://[2001:db8::1]:8080/a%20b.ts?q=%5B",
+            )
+        val playlist = "#EXTM3U\n" + addresses.keys.joinToString("\n") { "#EXTINF:-1,Channel\n$it" }
+
+        val result = parse(playlist)
+
+        assertEquals(addresses.values.toList(), result.channels.map(ParsedChannel::streamUri))
+        assertTrue(result.warnings.isEmpty())
+    }
+
+    @Test
+    fun `keeps a guide address whose password a URI does not allow`() {
+        val result =
+            parse(
+                "#EXTM3U url-tvg=\"http://example.invalid/xmltv.php?username=u&password=p^1%\"\n" +
+                    "#EXTINF:-1,A\nhttp://example.invalid/a",
+            )
+
+        assertEquals(listOf("http://example.invalid/xmltv.php?username=u&password=p%5E1%25"), result.header.epgUrls)
     }
 
     @Test
@@ -356,7 +385,7 @@ class M3uParserTest {
         val playlist =
             """
             #EXTM3U
-            #EXTINF:-1 group-title="News",Â£ Café
+            #EXTINF:-1 group-title="News",Rádio Café
             https://stream.provider.example/live/channel-2.ts
             """.trimIndent()
         val windows1252 = Charset.forName("windows-1252")
@@ -366,7 +395,7 @@ class M3uParserTest {
                 ByteArrayInputStream(playlist.toByteArray(windows1252)),
             )
 
-        assertEquals("Â£ Café", result.channels.single().name)
+        assertEquals("Rádio Café", result.channels.single().name)
         assertEquals("News", result.channels.single().groupTitle)
         assertEquals(
             1,
@@ -386,7 +415,6 @@ class M3uParserTest {
                     append("#EXTINF:-1 group-title=\"Filler\",Channel $n\nhttps://example.invalid/channel/$n/master.m3u8\n")
                 }
             }.toByteArray(StandardCharsets.UTF_8)
-        assertTrue("the accent must come after the encoding probe", filler.size > 1024 * 1024)
         val late =
             "#EXTINF:-1,Coração\nhttps://example.invalid/late.m3u8\n".toByteArray(Charset.forName("windows-1252")) +
                 "#EXTINF:-1,Ação 🎬\nhttps://example.invalid/utf8.m3u8\n#EXTINF:-1,Fim\nhttps://example.invalid/fim.m3u8"
@@ -400,18 +428,18 @@ class M3uParserTest {
     }
 
     @Test
-    fun `treats a UTF-8 BOM as authoritative and reports malformed bytes`() {
-        val malformedUtf8 =
-            byteArrayOf(
-                0xEF.toByte(),
-                0xBB.toByte(),
-                0xBF.toByte(),
-                '#'.code.toByte(),
-                0xE9.toByte(),
-            )
+    fun `one badly encoded name does not garble the others, with or without a BOM`() {
+        val list =
+            "#EXTM3U\n#EXTINF:-1,Notícias\nhttps://example.invalid/1\n#EXTINF:-1,Coraç".toByteArray(StandardCharsets.UTF_8) +
+                0xE3.toByte() +
+                "o\nhttps://example.invalid/2\n#EXTINF:-1,Ação 🎬\nhttps://example.invalid/3".toByteArray(StandardCharsets.UTF_8)
+        val bom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
 
-        assertThrows(MalformedInputException::class.java) {
-            M3uParser().parse(ByteArrayInputStream(malformedUtf8))
+        listOf(list, bom + list).forEach { bytes ->
+            val result = M3uParser().parse(ByteArrayInputStream(bytes))
+
+            assertEquals(listOf("Notícias", "Coração", "Ação 🎬"), result.channels.map(ParsedChannel::name))
+            assertEquals(listOf(M3uWarningCode.WINDOWS_1252_FALLBACK), result.warnings.map(M3uWarning::code))
         }
     }
 

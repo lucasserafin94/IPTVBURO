@@ -62,6 +62,7 @@ class MusicPlaylistStore(
         kind: MusicPlaylistKind = MusicPlaylistKind.MANUAL,
         trackIds: List<String> = emptyList(),
         nowEpochMillis: Long = System.currentTimeMillis(),
+        importedFrom: String? = null,
     ): List<MusicPlaylist> {
         if (profileId == null) return emptyList()
         val clean = name.trim().ifEmpty { return playlistsFor(profileId) }
@@ -75,6 +76,7 @@ class MusicPlaylistStore(
                 trackIds = trackIds,
                 createdAtEpochMillis = nowEpochMillis,
                 updatedAtEpochMillis = nowEpochMillis,
+                importedFrom = importedFrom,
             )
         val updated = existing + created
         save(profileId, updated)
@@ -130,6 +132,7 @@ class MusicPlaylistStore(
             playlist.createdAtEpochMillis.toString(),
             playlist.updatedAtEpochMillis.toString(),
             playlist.trackIds.joinToString(TRACK_SEPARATOR.toString(), transform = ::encode),
+            encode(playlist.importedFrom.orEmpty()),
         ).joinToString(FIELD_SEPARATOR.toString())
 
     private fun decodePlaylist(record: String): MusicPlaylist? {
@@ -152,6 +155,7 @@ class MusicPlaylistStore(
                         .mapNotNull { encoded -> runCatching { decode(encoded) }.getOrNull() },
                 createdAtEpochMillis = parts[3].toLongOrNull() ?: 0L,
                 updatedAtEpochMillis = parts[4].toLongOrNull() ?: 0L,
+                importedFrom = parts.getOrNull(6)?.let(::decode)?.takeIf(String::isNotBlank),
             )
         }.getOrNull()
     }

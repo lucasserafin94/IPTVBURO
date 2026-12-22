@@ -86,6 +86,8 @@ data class MusicPlaylist(
     val rule: SmartPlaylistRule? = null,
     val createdAtEpochMillis: Long = 0L,
     val updatedAtEpochMillis: Long = 0L,
+    /** The user's own file these tracks came from, when it is not the profile's music playlist. */
+    val importedFrom: String? = null,
 ) {
     val trackCount: Int
         get() = trackIds.size
@@ -131,7 +133,7 @@ data class MusicPlaylist(
         nowEpochMillis: Long = updatedAtEpochMillis,
     ): MusicPlaylist {
         if (!isEditable || trackId !in trackIds) return this
-        return copy(trackIds = trackIds - trackId, updatedAtEpochMillis = nowEpochMillis)
+        return copy(trackIds = trackIds.filterNot { it == trackId }, updatedAtEpochMillis = nowEpochMillis)
     }
 
     /**
@@ -183,9 +185,12 @@ data class MusicPlaylist(
      * Dropping rather than rendering a placeholder: the user's M3U is theirs and may lose entries
      * between sessions, and a playlist row that cannot be played is worse than a shorter list. The
      * stored ids are left alone so that re-adding the source restores the entries.
+     *
+     * An id stored twice, as lists saved from a playlist that repeats a tvg-id have it, counts
+     * once: every row has to be told apart by its id.
      */
     fun resolve(library: MusicLibrary): List<MusicTrack> {
         val byId = library.tracks.associateBy(MusicTrack::id)
-        return trackIds.mapNotNull(byId::get)
+        return trackIds.distinct().mapNotNull(byId::get)
     }
 }

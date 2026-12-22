@@ -42,6 +42,29 @@ class InMemoryCatalogRepositoryTest {
     }
 
     @Test
+    fun `a channel's own guide correction wins over the list's`() {
+        val playlist =
+            Files.createTempFile("iptv-buro-desktop-", ".m3u").apply {
+                writeText(
+                    """
+                    #EXTM3U tvg-shift="-3"
+                    #EXTINF:-1 tvg-id="a" tvg-shift="+1.5",Canal Um
+                    https://example.invalid/1.m3u8
+                    #EXTINF:-1 tvg-id="a",Canal Dois
+                    https://example.invalid/2.m3u8
+                    """.trimIndent(),
+                )
+            }
+        try {
+            val catalog = InMemoryCatalogRepository().importLocal(playlist, "Lista local 1")
+
+            assertEquals(listOf(1.5, -3.0), catalog.channels.map { it.tvgShiftHours })
+        } finally {
+            Files.deleteIfExists(playlist)
+        }
+    }
+
+    @Test
     fun `forget and clear discard session catalogs`() {
         val playlist =
             Files.createTempFile("iptv-buro-desktop-", ".m3u").apply {

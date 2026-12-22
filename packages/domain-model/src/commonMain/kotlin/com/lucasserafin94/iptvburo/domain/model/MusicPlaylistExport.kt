@@ -33,8 +33,8 @@ data class MusicPlaylistExportWarning(
          *
          * Matched as substrings against the lowercased URI. Deliberately broad: a false positive
          * costs one extra confirmation dialog, while a false negative leaks an account. Xtream-style
-         * paths embed the username and password as path segments rather than query parameters,
-         * which is why bare `/live/` and `/movie/` style markers are not relied on alone.
+         * paths embed the username and password as path segments rather than query parameters;
+         * [XTREAM_PATHS] covers those.
          */
         private val SENSITIVE_MARKERS =
             listOf(
@@ -57,6 +57,13 @@ data class MusicPlaylistExportWarning(
                 "x-amz-credential",
             )
 
+        /** `/movie/user/password/123.mp3`, and the older `/user/password/123`. */
+        private val XTREAM_PATHS =
+            listOf(
+                Regex("/(live|movie|series|timeshift)/[^/]+/[^/]+/[^/]+"),
+                Regex("^/[^/]+/[^/]+/\\d+(\\.[a-z0-9]+)?$"),
+            )
+
         /**
          * Whether [uri] looks like it carries credentials or a signature.
          *
@@ -72,6 +79,8 @@ data class MusicPlaylistExportWarning(
             if (afterScheme.isNotEmpty()) {
                 val authority = afterScheme.substringBefore('/')
                 if ('@' in authority) return true
+                val path = afterScheme.substringBefore('?').substringBefore('#').removePrefix(authority)
+                if (XTREAM_PATHS.any { it.containsMatchIn(path) }) return true
             }
             return SENSITIVE_MARKERS.any { marker -> marker in value }
         }

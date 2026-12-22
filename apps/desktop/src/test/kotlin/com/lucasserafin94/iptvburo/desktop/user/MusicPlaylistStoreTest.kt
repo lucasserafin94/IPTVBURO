@@ -1,6 +1,8 @@
 package com.lucasserafin94.iptvburo.desktop.user
 
 import com.lucasserafin94.iptvburo.domain.model.MusicPlaylist
+import com.lucasserafin94.iptvburo.desktop.getLongText
+import com.lucasserafin94.iptvburo.desktop.putLongText
 import com.lucasserafin94.iptvburo.domain.model.MusicPlaylistKind
 import java.util.UUID
 import java.util.prefs.Preferences
@@ -150,6 +152,21 @@ class MusicPlaylistStoreTest {
         } finally {
             node.removeNode()
         }
+    }
+
+    @Test
+    fun `an imported playlist remembers its file, and older rows still load`() {
+        val node = node()
+        val store = MusicPlaylistStore(node)
+        store.create("ana", "Jazz", MusicPlaylistKind.IMPORTED, listOf("music-1:0"), importedFrom = "C:/música/jazz.m3u")
+        assertEquals("C:/música/jazz.m3u", MusicPlaylistStore(node).playlistsFor("ana").single().importedFrom)
+
+        // The row as it was written before the file was remembered: six fields.
+        val row = node.getLongText("playlists.ana", "").orEmpty()
+        node.putLongText("playlists.ana", row.substringBeforeLast(':'))
+        val old = MusicPlaylistStore(node).playlistsFor("ana").single()
+        assertEquals(listOf("music-1:0"), old.trackIds)
+        assertEquals(null, old.importedFrom)
     }
 
     @Test

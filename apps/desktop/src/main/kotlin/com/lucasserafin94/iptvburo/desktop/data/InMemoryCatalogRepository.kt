@@ -97,7 +97,8 @@ class InMemoryCatalogRepository(
             ImportedCatalog(
                 source = source,
                 categories = categoriesByName.values.toList(),
-                channels = channels.toList(),
+                // The header is only known once the whole list was read.
+                channels = channels.map { it.copy(tvgShiftHours = it.tvgShiftHours ?: summary.header.tvgShiftHours) },
                 // The playlist names its own guide; carrying it here is what lets an M3U source
                 // have a schedule at all.
                 epgUrls = summary.header.epgUrls,
@@ -144,6 +145,7 @@ class InMemoryCatalogRepository(
             categoryId = categoryId,
             tvgId = tvgId,
             tvgName = tvgName,
+            tvgShiftHours = attributes["tvg-shift"]?.toDoubleOrNull(),
             logoUri = logoUri,
             requestHeaders = requestHeaders,
         )

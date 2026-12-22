@@ -30,7 +30,16 @@ object MusicPlaylistMapper {
         channels: List<ParsedChannel>,
         idPrefix: String = "",
     ): MusicLibrary {
-        val tracks = channels.mapIndexed { index, channel -> toTrack(channel, index, idPrefix) }
+        // One station listed in three qualities carries one tvg-id three times. The first keeps the
+        // plain id, which is what play counts and playlists were saved against.
+        val used = HashSet<String>()
+        val tracks =
+            channels.mapIndexed { index, channel ->
+                val track = toTrack(channel, index, idPrefix)
+                var id = track.id
+                while (!used.add(id)) id += ":$index"
+                if (id == track.id) track else track.copy(id = id)
+            }
         return MusicLibrary(
             tracks = tracks,
             artists = artistsFrom(tracks),
@@ -43,7 +52,8 @@ object MusicPlaylistMapper {
      *
      * [index] disambiguates the generated id. A music playlist frequently repeats a title across
      * albums and just as frequently omits `tvg-id` altogether, so the position in the playlist is
-     * the only identifier that is guaranteed unique.
+     * the only identifier that is guaranteed unique. A repeated `tvg-id` is told apart by
+     * [toLibrary], which sees the whole playlist.
      */
     fun toTrack(
         channel: ParsedChannel,

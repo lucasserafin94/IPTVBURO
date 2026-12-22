@@ -2,9 +2,11 @@ package com.lucasserafin94.iptvburo.desktop.data
 
 import com.lucasserafin94.iptvburo.domain.model.MusicLibrary
 import com.lucasserafin94.iptvburo.domain.model.MusicTrack
+import com.lucasserafin94.iptvburo.playlist.MusicPlaylistMapper
 import com.lucasserafin94.iptvburo.playlist.MusicPlaylistParser
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
 
 /**
  * Reads the user's optional music M3U from disk.
@@ -24,13 +26,57 @@ class MusicLibraryLoader(
      * own and may have been moved or deleted since they chose it, which is not an error worth
      * interrupting them over.
      */
-    fun load(path: Path): MusicLibrary? =
+    fun load(path: Path): MusicLibrary? = read(path, MUSIC_ID_PREFIX)
+
+    /**
+     * Reads a second file next to the profile's own, for a playlist imported from it.
+     *
+     * A track without a tvg-id is known by its position, so each file needs ids of its own: with
+     * the shared prefix, the imported list's first song would be the library's first song.
+     */
+    fun loadImported(path: Path): MusicLibrary? = read(path, "$MUSIC_ID_PREFIX-${fingerprint(path)}")
+
+    /** [path] together with the files the profile's playlists were imported from. */
+    fun loadWithImports(
+        path: Path,
+        importedFrom: Collection<String>,
+    ): MusicLibrary? {
+        val imported = importedFrom.distinct().mapNotNull { runCatching { loadImported(Path.of(it)) }.getOrNull() }
+        val own = load(path)
+        if (own == null && imported.isEmpty()) return null
+        return imported.fold(own ?: MusicLibrary.EMPTY, ::merge)
+    }
+
+    /** [library] with [imported] after it. A file imported again replaces what it brought before. */
+    fun merge(
+        library: MusicLibrary,
+        imported: MusicLibrary,
+    ): MusicLibrary {
+        val ids = imported.tracks.mapTo(HashSet(), MusicTrack::id)
+        val tracks = library.tracks.filterNot { it.id in ids } + imported.tracks
+        return MusicLibrary(
+            tracks = tracks,
+            artists = MusicPlaylistMapper.artistsFrom(tracks),
+            genres = MusicPlaylistMapper.genresFrom(tracks),
+        )
+    }
+
+    private fun read(
+        path: Path,
+        idPrefix: String,
+    ): MusicLibrary? =
         runCatching {
             if (!Files.isRegularFile(path)) return null
-            Files.newInputStream(path).use { input ->
-                parser.parse(input, idPrefix = MUSIC_ID_PREFIX).library
-            }
+            Files.newInputStream(path).use { input -> parser.parse(input, idPrefix).library }
         }.getOrNull()
+
+    /** From the path, not the content: an edited file has to keep the ids playlists were saved with. */
+    private fun fingerprint(path: Path): String =
+        MessageDigest
+            .getInstance("SHA-256")
+            .digest(path.toAbsolutePath().normalize().toString().toByteArray())
+            .take(6)
+            .joinToString("") { "%02x".format(it) }
 
     private companion object {
         /**

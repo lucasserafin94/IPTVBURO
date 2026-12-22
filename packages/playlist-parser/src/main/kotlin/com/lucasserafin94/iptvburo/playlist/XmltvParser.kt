@@ -63,7 +63,7 @@ object XmltvParser {
 
         val reader = newSecureParser()
         // Null encoding: the parser reads it from the XML declaration, as StAX did.
-        reader.setInput(bounded, null)
+        reader.setInput(AmpersandRepairingInputStream(bounded), null)
         var emitted = 0
         try {
             var event = reader.eventType
@@ -141,7 +141,7 @@ object XmltvParser {
     }
 
     /**
-     * XMLTV time: `YYYYMMDDHHMMSS` followed by an optional ` +HHMM` offset.
+     * XMLTV time: `YYYYMMDDHHMM`, usually with `SS`, followed by an optional ` +HHMM` offset.
      *
      * The offset is part of the format and is not optional in practice — a guide without one is
      * being read in whichever zone the reader happens to sit in, which is how a schedule ends up
@@ -152,19 +152,20 @@ object XmltvParser {
     internal fun parseXmltvTime(value: String?): Long? {
         val text = value?.trim()?.takeIf(String::isNotEmpty) ?: return null
         val digits = text.takeWhile(Char::isDigit)
-        if (digits.length < 14) return null
+        // Seconds are optional in the format.
+        if (digits.length < 14 && digits.length != 12) return null
 
         val year = digits.substring(0, 4).toIntOrNull() ?: return null
         val month = digits.substring(4, 6).toIntOrNull() ?: return null
         val day = digits.substring(6, 8).toIntOrNull() ?: return null
         val hour = digits.substring(8, 10).toIntOrNull() ?: return null
         val minute = digits.substring(10, 12).toIntOrNull() ?: return null
-        val second = digits.substring(12, 14).toIntOrNull() ?: return null
+        val second = digits.drop(12).take(2).ifEmpty { "0" }.toIntOrNull() ?: return null
 
         val offsetSeconds =
             text.drop(digits.length).trim().takeIf(String::isNotEmpty)?.let { raw ->
                 val sign = if (raw.startsWith("-")) -1 else 1
-                val body = raw.removePrefix("+").removePrefix("-")
+                val body = raw.removePrefix("+").removePrefix("-").replace(":", "")
                 if (body.length < 4) return@let null
                 val offsetHours = body.substring(0, 2).toIntOrNull() ?: return@let null
                 val offsetMinutes = body.substring(2, 4).toIntOrNull() ?: return@let null
@@ -285,5 +286,175 @@ private class DecompressedBytesLimitedInputStream(
         val value = super.read()
         if (value == -1) return -1
         throw XmltvDecompressedLimitExceededException(maximumBytes)
+    }
+}
+
+/**
+ * Makes a hand-made guide readable: `Tom & Jerry` and `&eacute;` are errors to an XML parser, and
+ * one of them would end the guide where it stands.
+ *
+ * On bytes, because the encoding is only known once the parser has read the declaration; every
+ * encoding a guide is served in writes these characters as ASCII, except UTF-16, which passes
+ * through untouched. An entity the document declares for itself becomes its own text: nothing here
+ * expands or fetches anything.
+ */
+private class AmpersandRepairingInputStream(
+    private val source: InputStream,
+) : InputStream() {
+    private val chunk = ByteArray(CHUNK_BYTES)
+    private var at = 0
+    private var end = 0
+    private var started = false
+    private var passThrough = false
+
+    private var pending = ByteArray(0)
+    private var pendingAt = 0
+
+    private var openMatched = 0
+    private var insideCdata = false
+    private var closingBrackets = 0
+
+    override fun read(): Int {
+        val single = ByteArray(1)
+        return if (read(single, 0, 1) == -1) -1 else single[0].toInt() and 0xFF
+    }
+
+    override fun read(
+        buffer: ByteArray,
+        offset: Int,
+        length: Int,
+    ): Int {
+        if (length == 0) return 0
+        if (!started) {
+            started = true
+            ensure(2)
+            passThrough = end - at >= 2 && isUtf16(chunk[0].toInt() and 0xFF, chunk[1].toInt() and 0xFF)
+        }
+        var written = 0
+        while (written < length) {
+            if (pendingAt < pending.size) {
+                buffer[offset + written++] = pending[pendingAt++]
+                continue
+            }
+            // What is ready goes out before waiting for more.
+            if (at == end && (written > 0 || !ensure(1))) break
+            val next = chunk[at]
+            if (next == AMPERSAND && !insideCdata && !passThrough) {
+                pending = reference()
+                pendingAt = 0
+                continue
+            }
+            at += 1
+            if (!passThrough) trackCdata(next)
+            buffer[offset + written++] = next
+        }
+        return if (written == 0) -1 else written
+    }
+
+    override fun close() = source.close()
+
+    /** What the ampersand at [at] is written as; the bytes it stands for are consumed. */
+    private fun reference(): ByteArray {
+        ensure(MAX_REFERENCE_BYTES)
+        val limit = minOf(end, at + MAX_REFERENCE_BYTES)
+        val semicolon = (at + 1 until limit).firstOrNull { chunk[it] == SEMICOLON }
+        val name = semicolon?.let { String(chunk, at + 1, it - at - 1, Charsets.ISO_8859_1) }
+        val codePoint = name?.let(HTML_ENTITIES::get)
+        if (semicolon != null && codePoint != null) {
+            at = semicolon + 1
+            return "&#$codePoint;".toByteArray(Charsets.ISO_8859_1)
+        }
+        at += 1
+        val valid = name != null && (name in XML_ENTITIES || isCharacterReference(name))
+        return if (valid) byteArrayOf(AMPERSAND) else ESCAPED_AMPERSAND
+    }
+
+    private fun isCharacterReference(name: String): Boolean {
+        if (!name.startsWith("#")) return false
+        val hexadecimal = name.startsWith("#x")
+        val digits = name.drop(if (hexadecimal) 2 else 1)
+        if (digits.isEmpty() || !digits.all(Char::isLetterOrDigit)) return false
+        val value = digits.toIntOrNull(if (hexadecimal) 16 else 10) ?: return false
+        return value in 1..Character.MAX_CODE_POINT
+    }
+
+    private fun trackCdata(byte: Byte) {
+        if (insideCdata) {
+            if (byte == GREATER_THAN && closingBrackets >= 2) insideCdata = false
+            closingBrackets = if (byte == RIGHT_BRACKET) closingBrackets + 1 else 0
+            return
+        }
+        openMatched =
+            when (byte) {
+                CDATA_OPEN[openMatched] -> openMatched + 1
+                CDATA_OPEN[0] -> 1
+                else -> 0
+            }
+        if (openMatched == CDATA_OPEN.size) {
+            insideCdata = true
+            openMatched = 0
+            closingBrackets = 0
+        }
+    }
+
+    /** Reads until [count] bytes are ahead or the input ends; true when anything is ahead. */
+    private fun ensure(count: Int): Boolean {
+        if (at + count > chunk.size || at == end) {
+            chunk.copyInto(chunk, 0, at, end)
+            end -= at
+            at = 0
+        }
+        while (end - at < count) {
+            val read = source.read(chunk, end, chunk.size - end)
+            if (read == -1) break
+            end += read
+        }
+        return end > at
+    }
+
+    private fun isUtf16(
+        first: Int,
+        second: Int,
+    ): Boolean = first == 0 || second == 0 || (first == 0xFE && second == 0xFF) || (first == 0xFF && second == 0xFE)
+
+    private companion object {
+        const val CHUNK_BYTES = 16 * 1024
+
+        /** `&`, the longest name or number below, and `;`. */
+        const val MAX_REFERENCE_BYTES = 12
+        const val AMPERSAND = '&'.code.toByte()
+        const val SEMICOLON = ';'.code.toByte()
+        const val GREATER_THAN = '>'.code.toByte()
+        const val RIGHT_BRACKET = ']'.code.toByte()
+        val ESCAPED_AMPERSAND = "&amp;".toByteArray(Charsets.ISO_8859_1)
+        val CDATA_OPEN = "<![CDATA[".toByteArray(Charsets.ISO_8859_1)
+        val XML_ENTITIES = setOf("amp", "lt", "gt", "quot", "apos")
+
+        /** The HTML names for U+00A0 to U+00FF, in order, and the punctuation text is written with. */
+        val HTML_ENTITIES: Map<String, Int> =
+            (
+                "nbsp iexcl cent pound curren yen brvbar sect uml copy ordf laquo not shy reg macr " +
+                    "deg plusmn sup2 sup3 acute micro para middot cedil sup1 ordm raquo frac14 frac12 frac34 iquest " +
+                    "Agrave Aacute Acirc Atilde Auml Aring AElig Ccedil Egrave Eacute Ecirc Euml Igrave Iacute Icirc Iuml " +
+                    "ETH Ntilde Ograve Oacute Ocirc Otilde Ouml times Oslash Ugrave Uacute Ucirc Uuml Yacute THORN szlig " +
+                    "agrave aacute acirc atilde auml aring aelig ccedil egrave eacute ecirc euml igrave iacute icirc iuml " +
+                    "eth ntilde ograve oacute ocirc otilde ouml divide oslash ugrave uacute ucirc uuml yacute thorn yuml"
+            ).split(' ').withIndex().associate { (index, name) -> name to 0xA0 + index } +
+                mapOf(
+                    "ndash" to 0x2013,
+                    "mdash" to 0x2014,
+                    "lsquo" to 0x2018,
+                    "rsquo" to 0x2019,
+                    "sbquo" to 0x201A,
+                    "ldquo" to 0x201C,
+                    "rdquo" to 0x201D,
+                    "bdquo" to 0x201E,
+                    "bull" to 0x2022,
+                    "hellip" to 0x2026,
+                    "euro" to 0x20AC,
+                    "trade" to 0x2122,
+                    "OElig" to 0x152,
+                    "oelig" to 0x153,
+                )
     }
 }

@@ -41,9 +41,19 @@ class MusicPlaylistExportTest {
         assertTrue(MusicPlaylistExportWarning.isSensitive("https://user:secret@example.invalid/stream.m3u8"))
     }
 
+    /** Xtream servers put the account in the path, with no marker to match on. */
+    @Test
+    fun `an account carried in the path is detected`() {
+        assertTrue(MusicPlaylistExportWarning.isSensitive("http://example.invalid:8080/movie/user/secret/123.mp3"))
+        assertTrue(MusicPlaylistExportWarning.isSensitive("http://example.invalid/panel/live/user/secret/7.ts?x=1"))
+        assertTrue(MusicPlaylistExportWarning.isSensitive("http://example.invalid/user/secret/123"))
+    }
+
     @Test
     fun `a plain or local address is not flagged`() {
         assertFalse(MusicPlaylistExportWarning.isSensitive("https://example.invalid/song.mp3"))
+        assertFalse(MusicPlaylistExportWarning.isSensitive("https://example.invalid/artist/album/song.mp3"))
+        assertFalse(MusicPlaylistExportWarning.isSensitive("https://example.invalid/live/128"))
         assertFalse(MusicPlaylistExportWarning.isSensitive("file:///home/user/song.mp3"))
         assertFalse(MusicPlaylistExportWarning.isSensitive(""))
     }

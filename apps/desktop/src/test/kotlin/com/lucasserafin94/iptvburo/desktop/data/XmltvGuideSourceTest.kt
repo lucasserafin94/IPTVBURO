@@ -140,6 +140,33 @@ class XmltvGuideSourceTest {
     }
 
     @Test
+    fun `the list's own time correction moves the schedule of that channel only`() {
+        withServer(twoChannels) { source, url ->
+            source.load(listOf(url))
+            val first = source.shortEpg("Globo.br").programs.first()
+            val shifted = source.shortEpg("Globo.br", shiftHours = -3.5).programs.first()
+
+            assertEquals(-12_600L, shifted.startEpochSeconds!! - first.startEpochSeconds!!)
+            assertEquals(-12_600L, shifted.endEpochSeconds!! - first.endEpochSeconds!!)
+        }
+    }
+
+    @Test
+    fun `a guide that breaks off keeps what was read, unless another address has a whole one`() {
+        val broken = twoChannels.replace("<title>Outro canal", "<title><<")
+        withServer(broken) { source, url ->
+            assertTrue(source.load(listOf(url)))
+            assertEquals(2, source.shortEpg("Globo.br").programs.size)
+        }
+        withServer(broken) { source, url ->
+            withServer(twoChannels) { _, whole ->
+                assertTrue(source.load(listOf(url, whole)))
+                assertEquals(3, source.loadedProgrammeCount)
+            }
+        }
+    }
+
+    @Test
     fun `an unreachable guide is a missing schedule, not a failure`() {
         // The channels still play. Throwing here would turn an enhancement into a broken source.
         val source = XmltvGuideSource()

@@ -747,6 +747,7 @@ data class DesktopStrings(
                             updateCheckFailed = "No se pudo comprobar si hay actualizaciones ahora.",
                             demoMovieNotice = "Título de ejemplo. Esta disponibilidad es ficticia.",
                             demoSeriesNotice = "Serie de ejemplo. Esta disponibilidad es ficticia.",
+                            musicExportRecognised = "Direcciones con credenciales reconocidas: %1\$s de %2\$s",
                         ),
                     remoteSource =
                         RemoteSourceStrings(
@@ -1543,6 +1544,7 @@ data class DesktopStrings(
                             updateCheckFailed = "Não foi possível verificar atualizações agora.",
                             demoMovieNotice = "Título de exemplo. Esta disponibilidade é fictícia.",
                             demoSeriesNotice = "Série de exemplo. Esta disponibilidade é fictícia.",
+                            musicExportRecognised = "Endereços com credenciais reconhecidas: %1\$s de %2\$s",
                         ),
                     remoteSource =
                         RemoteSourceStrings(
@@ -2339,6 +2341,7 @@ data class DesktopStrings(
                             updateCheckFailed = "Could not check for updates right now.",
                             demoMovieNotice = "Example title. This availability is fictional.",
                             demoSeriesNotice = "Example series. This availability is fictional.",
+                            musicExportRecognised = "Addresses with recognised credentials: %1\$s of %2\$s",
                         ),
                     remoteSource =
                         RemoteSourceStrings(
@@ -3134,6 +3137,7 @@ data class DesktopStrings(
                             updateCheckFailed = "Es konnte gerade nicht nach Updates gesucht werden.",
                             demoMovieNotice = "Beispieltitel. Diese Verfügbarkeit ist fiktiv.",
                             demoSeriesNotice = "Beispielserie. Diese Verfügbarkeit ist fiktiv.",
+                            musicExportRecognised = "Adressen mit erkannten Zugangsdaten: %1\$s von %2\$s",
                         ),
                     remoteSource =
                         RemoteSourceStrings(
@@ -3934,6 +3938,7 @@ data class DesktopStrings(
                             updateCheckFailed = "Impossibile controllare gli aggiornamenti in questo momento.",
                             demoMovieNotice = "Titolo di esempio. Questa disponibilità è fittizia.",
                             demoSeriesNotice = "Serie di esempio. Questa disponibilità è fittizia.",
+                            musicExportRecognised = "Indirizzi con credenziali riconosciute: %1\$s su %2\$s",
                         ),
                     remoteSource =
                         RemoteSourceStrings(
@@ -5195,6 +5200,8 @@ data class ScreenStrings(
     /** The demo catalogue's own disclaimer, which must never read as a real listing. */
     val demoMovieNotice: String,
     val demoSeriesNotice: String,
+    /** The figure in the music export warning. Takes the recognised count and the total. */
+    val musicExportRecognised: String,
 )
 
 data class StartupStrings(

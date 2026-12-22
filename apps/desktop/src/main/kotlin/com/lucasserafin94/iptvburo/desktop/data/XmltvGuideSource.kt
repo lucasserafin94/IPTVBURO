@@ -60,19 +60,34 @@ class XmltvGuideSource(
      * surfacing — the channels still play, and the schedule is an enhancement — so this reports
      * failure by returning false rather than by throwing.
      *
+     * A guide that breaks off half way still has a schedule in it, so what was read is used when no
+     * other address has a whole one.
+     *
      * @return true when a guide was loaded and contained at least one programme.
      */
     fun load(epgUrls: List<String>): Boolean {
+        var partial: Pair<String, Map<String, List<XtreamEpgProgram>>>? = null
         for (url in epgUrls.take(MAX_CANDIDATE_URLS)) {
-            val indexed = runCatching { fetchAndIndex(url) }.getOrNull()
-            if (!indexed.isNullOrEmpty()) {
-                programmesByChannel = indexed
-                loadedFrom = url
-                loadedProgrammeCount = indexed.values.sumOf { it.size }
-                return true
-            }
+            val collected = HashMap<String, MutableList<XtreamEpgProgram>>()
+            val complete = runCatching { fetchInto(collected, url) }.isSuccess
+            if (collected.isEmpty()) continue
+            if (complete) return keep(url, collected)
+            if (partial == null) partial = url to collected
         }
-        return false
+        return partial?.let { (url, programmes) -> keep(url, programmes) } ?: false
+    }
+
+    private fun keep(
+        url: String,
+        programmes: Map<String, List<XtreamEpgProgram>>,
+    ): Boolean {
+        // Sorted once here rather than on every channel opened. A guide is usually already in
+        // order, but "usually" would show up as a scrambled evening on the ones that are not.
+        programmesByChannel =
+            programmes.mapValues { (_, channel) -> channel.sortedBy { it.startEpochSeconds ?: Long.MAX_VALUE } }
+        loadedFrom = url
+        loadedProgrammeCount = programmes.values.sumOf { it.size }
+        return true
     }
 
     /** Drops the guide, so a source that is removed does not keep its schedule in memory. */
@@ -88,17 +103,39 @@ class XmltvGuideSource(
      * Matching is case-insensitive and trimmed. Playlists and guides are frequently produced by
      * different tools from the same data, and a difference of case in an id is common enough that
      * honouring it exactly would leave channels blank for no reason a viewer could act on.
+     *
+     * [shiftHours] is the list's own correction for this channel. Applied here and not when the
+     * guide is indexed, because two channels can share an id and be hours apart: the same station
+     * for two time zones.
      */
-    fun shortEpg(tvgId: String?): XtreamShortEpg {
+    fun shortEpg(
+        tvgId: String?,
+        shiftHours: Double? = null,
+    ): XtreamShortEpg {
         val key = tvgId?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (key.isEmpty()) return XtreamShortEpg(programs = emptyList(), skippedProgramCount = 0)
+        val shift = ((shiftHours ?: 0.0) * SECONDS_PER_HOUR).toLong()
+        val programs = programmesByChannel[key].orEmpty()
         return XtreamShortEpg(
-            programs = programmesByChannel[key].orEmpty(),
+            programs =
+                if (shift == 0L) {
+                    programs
+                } else {
+                    programs.map {
+                        it.copy(
+                            startEpochSeconds = it.startEpochSeconds?.plus(shift),
+                            endEpochSeconds = it.endEpochSeconds?.plus(shift),
+                        )
+                    }
+                },
             skippedProgramCount = 0,
         )
     }
 
-    private fun fetchAndIndex(url: String): Map<String, List<XtreamEpgProgram>> {
+    private fun fetchInto(
+        collected: MutableMap<String, MutableList<XtreamEpgProgram>>,
+        url: String,
+    ) {
         val request =
             Request.Builder()
                 .url(url)
@@ -116,16 +153,10 @@ class XmltvGuideSource(
             }
             val body = response.body ?: throw IOException("The guide server sent no content.")
 
-            val collected = HashMap<String, MutableList<XtreamEpgProgram>>()
             XmltvParser.parse(body.byteStream()) { programme ->
                 collected
                     .getOrPut(programme.channelId.lowercase(Locale.ROOT)) { mutableListOf() }
                     .add(programme.toXtreamProgram())
-            }
-            // Sorted once here rather than on every channel opened. A guide is usually already in
-            // order, but "usually" would show up as a scrambled evening on the ones that are not.
-            return collected.mapValues { (_, programmes) ->
-                programmes.sortedBy { it.startEpochSeconds ?: Long.MAX_VALUE }
             }
         }
     }
@@ -148,5 +179,6 @@ class XmltvGuideSource(
          * and trying all of them would stall the guide behind a run of timeouts.
          */
         const val MAX_CANDIDATE_URLS = 3
+        const val SECONDS_PER_HOUR = 3_600
     }
 }
