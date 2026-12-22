@@ -372,7 +372,17 @@ test('a grant that fails says why', async () => {
   page.element('grantDevice').value = 'AAAA-BBBB-CCCC';
   page.element('days').value = '30';
   await page.context.grant();
-  assert.match(page.element('grantResult').textContent, /ainda não apareceu no servidor/);
+  assert.match(page.element('grantResult').innerHTML, /ainda não apareceu no servidor/);
+});
+
+test('a grant shows the date it ends on, which may be more than the days typed', async () => {
+  const page = panel((path) => (path === '/admin/grant'
+    ? [200, { ok: true, days: 7, expiresAt: '2028-01-02T00:00:00.000Z' }] : [200, { devices: [], total: 0 }]));
+  page.element('grantDevice').value = 'AAAA-BBBB-CCCC';
+  page.element('grantDays').value = '7';
+  await page.context.grant();
+  assert.match(page.element('grantResult').innerHTML, /Liberado por 7 dias\. Licença válida até .*2028/);
+  assert.match(adminPage(), /bloqueado à mão, voltam também os dias que ele ainda tinha/);
 });
 
 test('a licence is transferred from the panel', async () => {
@@ -412,8 +422,13 @@ test('the filter keeps the list of devices about to expire when it is refreshed'
 
 test('every alert and transfer event has a readable name', () => {
   const { context } = panel(() => [200, {}]);
-  for (const kind of ['PAYMENT_NOT_APPLIED', 'DUPLICATE_PAYMENT', 'ADMIN_SESSION_WITHOUT_MFA']) {
+  for (const kind of [
+    'PAYMENT_NOT_APPLIED', 'PAYMENT_ON_ARCHIVED_DEVICE', 'DUPLICATE_PAYMENT', 'ADMIN_SESSION_WITHOUT_MFA',
+  ]) {
     assert.notEqual(context.alertLabel(kind), kind);
   }
-  for (const kind of ['transferred_in', 'transferred_out']) assert.notEqual(context.eventLabel(kind), kind);
+  for (const kind of [
+    'transferred_in', 'transferred_out', 'google_play_refunded', 'google_play_cancelled',
+    'google_play_not_applied',
+  ]) assert.notEqual(context.eventLabel(kind), kind);
 });

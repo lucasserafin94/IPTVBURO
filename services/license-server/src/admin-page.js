@@ -213,7 +213,7 @@ export function adminPage() {
 
     <div class="panel">
       <h2>Liberar dispositivo</h2>
-      <p class="sub">Para quem pagou por fora, ou para dar mais tempo a alguém.</p>
+      <p class="sub">Para quem pagou por fora, ou para dar mais tempo a alguém. Os dias somam-se à licença em vigor. Num aparelho bloqueado à mão, voltam também os dias que ele ainda tinha. Depois de um reembolso ou com uma contestação aberta, contam a partir de hoje.</p>
       <div class="row">
         <label class="field"><span>Dispositivo</span><input id="grantDevice" placeholder="XXXX-XXXX-XXXX" style="width:190px"></label>
         <label class="field"><span>Duração</span><select id="grantDays">
@@ -572,8 +572,10 @@ export function adminPage() {
     const note = document.getElementById('grantNote').value.trim();
     if (!device) return;
     const result = await api('/admin/grant', { device: device, days: days, note: note });
-    document.getElementById('grantResult').textContent =
-      result ? 'Liberado por ' + days + ' dias.' : licenceError(lastError);
+    // The date as well: on a licence in force, or a block being undone, it is not just these days.
+    document.getElementById('grantResult').innerHTML = result
+      ? 'Liberado por ' + days + ' dias. Licença válida até ' + date(result.expiresAt) + '.'
+      : esc(licenceError(lastError));
     if (result) await refreshDevices();
   }
 
