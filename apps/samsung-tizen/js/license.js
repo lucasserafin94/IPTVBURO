@@ -53,6 +53,9 @@ var BuroLicense = (function () {
     /* Quanto tempo o app funciona sem falar com o servidor. Além disso, uma
        licença paga uma vez poderia rodar em dez TVs com a rede desligada. */
     var OFFLINE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+    var REWRITE_AFTER_MS = 24 * 60 * 60 * 1000;
+    /* How far behind the server the TV clock may be during a trial. */
+    var CLOCK_TOLERANCE_MS = 24 * 60 * 60 * 1000;
 
     var STATES = {
         UNREGISTERED: 'UNREGISTERED', TRIAL: 'TRIAL', ACTIVE: 'ACTIVE',
@@ -76,21 +79,47 @@ var BuroLicense = (function () {
         return bytes;
     }
 
-    function readStored() {
-        var raw;
+    function readStoredRaw() {
         if (typeof tizen === 'undefined' || !tizen.keymanager) { return null; }
-        try { raw = tizen.keymanager.getData({ name: ALIAS }); }
+        try { return tizen.keymanager.getData({ name: ALIAS }) || null; }
         catch (missing) { return null; }
-        try { return JSON.parse(raw); }
+    }
+
+    function readStored() {
+        try { return JSON.parse(readStoredRaw()); }
         catch (corrupt) { return null; }
     }
 
+    /* The same licence, checked not long ago: nothing worth a rewrite. */
+    function sameLicence(stored, record) {
+        var age = stored && stored.verifiedAt ? Date.parse(record.verifiedAt) - Date.parse(stored.verifiedAt) : NaN;
+        return age >= 0 && age < REWRITE_AFTER_MS &&
+            ['state', 'deviceId', 'trialEndsAt', 'expiresAt'].every(function (field) {
+                return stored[field] === record[field];
+            });
+    }
+
+    /*
+      The alias goes first, as in storage.js: the key manager may refuse to save
+      over one that exists, and then a paid licence would never replace the trial.
+      If the new one cannot be saved the previous one comes back.
+    */
     function writeStored(record) {
+        var previous;
         if (typeof tizen === 'undefined' || !tizen.keymanager) { return; }
+        if (sameLicence(readStored(), record)) { return; }
+        previous = readStoredRaw();
+        function restore() {
+            if (previous === null) { return; }
+            try { tizen.keymanager.saveData(ALIAS, previous, null, function () {}, function () {}); }
+            catch (ignoredRestore) {}
+        }
+        if (previous !== null) {
+            try { tizen.keymanager.removeData({ name: ALIAS }); } catch (ignoredRemove) {}
+        }
         try {
-            tizen.keymanager.saveData(ALIAS, JSON.stringify(record), null,
-                function () {}, function () {});
-        } catch (ignored) { /* Sem persistência a licença é revalidada no próximo início. */ }
+            tizen.keymanager.saveData(ALIAS, JSON.stringify(record), null, function () {}, restore);
+        } catch (ignored) { restore(); /* Sem persistência a licença é revalidada no próximo início. */ }
     }
 
     /*
@@ -364,12 +393,17 @@ var BuroLicense = (function () {
       Decide se o app pode reproduzir. Mesma política do Windows, na mesma
       ordem — a sequência importa: uma licença devolvida para de valer na hora,
       mesmo dentro da janela offline.
+
+      What is already known to be over comes before the offline window. That
+      window is for who paid and cannot be checked again, and an ended trial must
+      not open again because the licence server is out of reach.
     */
     function decide(nowMillis) {
         var record = snapshot();
         var now = typeof nowMillis === 'number' ? nowMillis : Date.now();
         var verifiedAt;
         var expiry;
+        var serverTime;
 
         if (!configured()) { return { allowed: false, reason: 'UNAVAILABLE' }; }
         if (!record) { return { allowed: false, reason: 'UNREGISTERED' }; }
@@ -378,24 +412,30 @@ var BuroLicense = (function () {
             return { allowed: false, reason: 'REVOKED' };
         }
 
+        if (record.state === STATES.EXPIRED) { return { allowed: false, reason: 'EXPIRED' }; }
+        if (record.state === STATES.ACTIVE || record.state === STATES.GRACE) {
+            expiry = record.expiresAt ? Date.parse(record.expiresAt) : 0;
+            if (expiry && now > expiry) { return { allowed: false, reason: 'EXPIRED' }; }
+        }
+        if (record.state === STATES.TRIAL) {
+            expiry = record.trialEndsAt ? Date.parse(record.trialEndsAt) : 0;
+            serverTime = record.serverTime ? Date.parse(record.serverTime) : 0;
+            /* Only for a trial: a TV that starts with a wrong clock must not lock
+               out who paid. */
+            if ((expiry && now > expiry) || (serverTime && serverTime - now > CLOCK_TOLERANCE_MS)) {
+                return { allowed: false, reason: 'TRIAL_ENDED' };
+            }
+        }
+
         verifiedAt = record.verifiedAt ? Date.parse(record.verifiedAt) : 0;
         if (verifiedAt && now - verifiedAt > OFFLINE_WINDOW_MS) {
             return { allowed: false, reason: 'NEEDS_VERIFICATION' };
         }
 
         if (record.state === STATES.ACTIVE || record.state === STATES.GRACE) {
-            expiry = record.expiresAt ? Date.parse(record.expiresAt) : 0;
-            if (expiry && now > expiry) { return { allowed: false, reason: 'EXPIRED' }; }
             return { allowed: true, trial: false, expiresAt: record.expiresAt };
         }
-
-        if (record.state === STATES.TRIAL) {
-            expiry = record.trialEndsAt ? Date.parse(record.trialEndsAt) : 0;
-            if (expiry && now > expiry) { return { allowed: false, reason: 'TRIAL_ENDED' }; }
-            return { allowed: true, trial: true, expiresAt: record.trialEndsAt };
-        }
-
-        if (record.state === STATES.EXPIRED) { return { allowed: false, reason: 'EXPIRED' }; }
+        if (record.state === STATES.TRIAL) { return { allowed: true, trial: true, expiresAt: record.trialEndsAt }; }
         return { allowed: false, reason: 'UNAVAILABLE' };
     }
 

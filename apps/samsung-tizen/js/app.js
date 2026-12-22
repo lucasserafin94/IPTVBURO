@@ -151,6 +151,10 @@ var BuroApp = (function () {
     var downloadSearchTimer = null;
     var historySearchTimer = null;
     var licenceKeyTimer = null;
+    var licencePollTimer = null;
+    var licenceCheckPending = false;
+    /* While the TV is locked: who pays on the phone looks back at the TV. */
+    var LICENCE_POLL_MILLIS = 30 * 1000;
     var licenceKeyRequestId = 0;
     var sourceRefreshRequestId = 0;
     /* The refresh in progress: { sourceId, drafts }. A draft is what one screen
@@ -2928,7 +2932,7 @@ var BuroApp = (function () {
                 if (identity) { categoryService[category.id] = identity.label; }
             }
         });
-        return { sourceId: sourceId, categoryVisibility: visibility, categoryService: categoryService };
+        return { sourceId: sourceId, categoryVisibility: visibility, categoryService: categoryService, kids: kids };
     }
 
     /*
@@ -2956,6 +2960,7 @@ var BuroApp = (function () {
 
     function snapshotItemVisible(snapshot, item) {
         if (snapshot.sourceId && item.sourceId !== snapshot.sourceId) { return false; }
+        if (snapshot.kids && !BuroGuard.allowedForKids(item.name)) { return false; }
         if (item.categoryId && Object.prototype.hasOwnProperty.call(snapshot.categoryVisibility, item.categoryId)) {
             return Boolean(snapshot.categoryVisibility[item.categoryId]);
         }
@@ -3014,6 +3019,7 @@ var BuroApp = (function () {
             count: 0,
             sourceId: snapshot.sourceId,
             categoryVisibility: snapshot.categoryVisibility,
+            kids: snapshot.kids,
             currentYear: new Date().getFullYear(),
             currentReleases: [], previousReleases: [], recent: [], topRated: [], movies: [], series: [],
             /* A varredura já percorre o catálogo inteiro. Guardar aqui os
@@ -3842,7 +3848,7 @@ var BuroApp = (function () {
     function discoverAccumulator() {
         var snapshot = catalogueVisibilitySnapshot();
         return {
-            count: 0, sourceId: snapshot.sourceId, categoryVisibility: snapshot.categoryVisibility,
+            count: 0, sourceId: snapshot.sourceId, categoryVisibility: snapshot.categoryVisibility, kids: snapshot.kids,
             movieCount: 0, seriesCount: 0, items: []
         };
     }
@@ -4227,8 +4233,27 @@ var BuroApp = (function () {
         return category;
     }
 
+    function kidsProfileActive() {
+        return Boolean(state.activeProfile && state.activeProfile.isKids);
+    }
+
+    /* An episode is often "S01E03" and nothing else: its series has the name. */
+    function titleAllowedForKids(item) {
+        if (!BuroGuard.allowedForKids(item.name)) { return false; }
+        return item.contentType !== 'EPISODE' || !state.items.some(function (candidate) {
+            return candidate.id === item.categoryId && !BuroGuard.allowedForKids(candidate.name);
+        });
+    }
+
+    /* The rows of a category as this profile may see them. */
+    function allowedRows(items) {
+        return kidsProfileActive() ? (items || []).filter(titleAllowedForKids) : items || [];
+    }
+
     function itemVisible(item) {
-        var category = categoryForItem(item);
+        var category;
+        if (kidsProfileActive() && !titleAllowedForKids(item)) { return false; }
+        category = categoryForItem(item);
         if (!BuroGuard.categoryVisible(
                 category, state.preferences, Boolean(state.activeProfile && state.activeProfile.isKids))) { return false; }
         return !BuroGuard.requiresPin(category, state.preferences) || Boolean(state.unlockedCategoryIds[category.id]);
@@ -5028,12 +5053,13 @@ var BuroApp = (function () {
     }
 
     function renderFilteredCategory(data) {
-        var filterBar = catalogueFilterBar(data.items || [], data);
+        var items = allowedRows(data.items);
+        var filterBar = catalogueFilterBar(items, data);
         var selectedFilter = data.catalogueFilter || { genre: null, year: null, sort: 'provider' };
         /* Filtra antes de agrupar, como o repositorio Windows: se a primeira
            copia nao satisfaz ano/genero, uma copia valida ainda pode aparecer.
            A ordenacao visual vem depois e nao troca a variante escolhida. */
-        var filtered = BuroDomain.applyCatalogueFilter(data.items || [], {
+        var filtered = BuroDomain.applyCatalogueFilter(items, {
             genre: selectedFilter.genre, year: selectedFilter.year, sort: 'provider'
         });
         if (state.preferences.collapseDuplicateTitles !== false) {
@@ -5046,7 +5072,9 @@ var BuroApp = (function () {
         var visible = filtered.slice(start, start + CATALOGUE_PAGE_SIZE);
         var body;
         data.cataloguePage = page;
-        if (!(data.items || []).length) { body = emptyState('B', t('noItems'), t('noItemsBody'), '', ''); }
+        if (!items.length) {
+            body = emptyState('B', t('noItems'), t('noItemsBody'), '', '') + categoryLoadMoreControl(data);
+        }
         else if (!filtered.length) { body = emptyState('B', t('noFilterResults'), t('clearFilters'), 'catalogue-reset', t('clearFilters')); }
         else {
             body = mediaCards(visible, data.catalogueLayout) + paginationControls(
@@ -5056,7 +5084,7 @@ var BuroApp = (function () {
         return (data.refreshError ? '<div class="details-inline-warning category-refresh-warning"><span>!</span><p>' +
             t('categoryCachedWarning') + '</p><button class="button ghost focusable" data-action="category-refresh">' +
             t('retry') + '</button></div>' : '') + filterBar + '<div class="catalogue-result-count">' +
-            filtered.length + ' / ' + (data.items || []).length + '</div>' + body;
+            filtered.length + ' / ' + items.length + '</div>' + body;
     }
 
     function catalogueAsyncTitle(data) {
@@ -7798,8 +7826,72 @@ var BuroApp = (function () {
             (pending ? t('licenceChecking') : t('licenceRedeem')) + '</button>' +
             (data.keyInfoError ? '<button class="button ghost focusable" data-action="licence-inspect">' +
                 t('licenceKeyRetry') + '</button>' : '') +
+            (decision.allowed ? '' : '<button class="button ghost focusable" data-action="licence-check">' +
+                t(data.checking ? 'licenceChecking' : 'licenceCheck') + '</button>') +
             '<button class="button ghost focusable" data-action="back">' + t('back') + '</button>' +
             '</div></main>';
+        scheduleLicencePoll();
+    }
+
+    function stopLicencePoll() {
+        if (licencePollTimer) { window.clearTimeout(licencePollTimer); licencePollTimer = null; }
+    }
+
+    function scheduleLicencePoll() {
+        stopLicencePoll();
+        if (state.screen !== 'LICENCE' || !licenceBlocks(BuroLicense.decide())) { return; }
+        licencePollTimer = window.setTimeout(function () {
+            licencePollTimer = null;
+            checkLicence(false);
+            scheduleLicencePoll();
+        }, LICENCE_POLL_MILLIS);
+    }
+
+    /*
+      Asks the server again, from the lock screen.
+
+      Draws only when the answer changed something: a render in the middle of a
+      key being typed takes the focus and the text away.
+    */
+    function checkLicence(explicit) {
+        var data = state.screenData || {};
+        var before;
+        var toLeave = Boolean(data.imposed);
+        if (state.screen !== 'LICENCE' || licenceCheckPending || data.busy) { return; }
+        before = BuroLicense.decide();
+        if (!explicit && !licenceBlocks(before)) { return; }
+        function settle(error) {
+            var after = BuroLicense.decide();
+            var current = state.screen === 'LICENCE' && state.screenData === data;
+            licenceCheckPending = false;
+            data.checking = false;
+            if (!current || data.busy) { return; }
+            if (after.allowed && toLeave) { leaveLicenceGate(); return; }
+            if (explicit || after.allowed !== before.allowed || after.reason !== before.reason) { render(); }
+            if (explicit && !after.allowed) {
+                showToast(error ? t(['NETWORK_ERROR', 'NETWORK_TIMEOUT', 'LICENSE_UNREACHABLE'].indexOf(error.code) >= 0 ?
+                    'licenceOffline' : 'licenceUnavailable') : licenceStatusText(after), true);
+            }
+        }
+        licenceCheckPending = true;
+        state.screenData = data;
+        if (explicit) { data.checking = true; render(); }
+        BuroLicense.validate(function () { settle(null); }, function (error) { settle(error || {}); });
+    }
+
+    function checkLicenceOnResume() {
+        if (typeof document.hidden === 'boolean' && document.hidden) { return; }
+        checkLicence(false);
+    }
+
+    /* Only for the screen the gate put up. Opened by choice, it stays. */
+    function leaveLicenceGate() {
+        clearLicenceKeyTimer(true);
+        state.backStack = [];
+        state.screen = 'SHELL'; state.section = 'HOME'; state.screenData = null;
+        focusIndex = 0;
+        render();
+        showToast(licenceStatusText(BuroLicense.decide()), false);
     }
 
     function licenceKeyInfoPresentation(data) {
@@ -7933,6 +8025,10 @@ var BuroApp = (function () {
         state.screenData = data;
         render();
         BuroLicense.redeem(value, function () {
+            if (data.imposed && state.screenData === data && BuroLicense.decide().allowed) {
+                leaveLicenceGate();
+                return;
+            }
             state.screenData = null;
             showToast(t('licenceRedeemed'));
             render();
@@ -9908,12 +10004,13 @@ var BuroApp = (function () {
     }
 
     function renderPinUnlock() {
-        var category = state.screenData.category;
-        shell('<div class="form-panel"><h2>' + t('lockedCategory') + '</h2><p class="form-message">' +
-            escapeHtml(category.name) + '</p><div class="field"><label>PIN</label><input id="unlock-pin" class="focusable" type="password" inputmode="numeric" maxlength="4"></div>' +
+        var data = state.screenData;
+        var title = data.category ? t('lockedCategory') : t('parentalPin');
+        shell('<div class="form-panel"><h2>' + title + '</h2><p class="form-message">' +
+            escapeHtml(data.category ? data.category.name : data.label) + '</p><div class="field"><label>PIN</label><input id="unlock-pin" class="focusable" type="password" inputmode="numeric" maxlength="4"></div>' +
             '<div id="pin-message" class="form-message"></div><div class="action-row"><button class="button primary focusable" data-action="pin-unlock">' +
             t('unlock') + '</button><button class="button ghost focusable" data-action="back">' + t('cancel') +
-            '</button></div></div>', t('lockedCategory'), true);
+            '</button></div></div>', title, true);
     }
 
     function categorySettingsTypeRank(contentType) {
@@ -9932,10 +10029,11 @@ var BuroApp = (function () {
     */
     function categoriesForSettings() {
         var sourceId = state.activeSource && state.activeSource.id;
-        var kids = Boolean(state.activeProfile && state.activeProfile.isKids);
+        var kids = kidsProfileActive();
         if (!sourceId) { return []; }
         return state.categories.filter(function (category) {
-            return category.sourceId === sourceId && !(kids && BuroGuard.looksAdult(category.name));
+            return category.sourceId === sourceId && !(kids &&
+                (BuroGuard.looksAdult(category.name) || !BuroGuard.allowedForKids(category.name)));
         }).sort(function (left, right) {
             var typeOrder = categorySettingsTypeRank(left.contentType) - categorySettingsTypeRank(right.contentType);
             var nameOrder;
@@ -10333,7 +10431,7 @@ var BuroApp = (function () {
            tras da tela de bloqueio seria bloquear so a vitrine. */
         if (document.body.classList.contains('playing')) { stopPlayback(); }
         state.screen = 'LICENCE';
-        state.screenData = {};
+        state.screenData = { imposed: true };
         return true;
     }
 
@@ -10342,6 +10440,7 @@ var BuroApp = (function () {
         var previousFocusKey = focusIdentity(focusables[focusIndex]);
         if (homeHeroTimer) { window.clearTimeout(homeHeroTimer); homeHeroTimer = null; }
         if (homeEnrichmentTimer) { window.clearTimeout(homeEnrichmentTimer); homeEnrichmentTimer = null; }
+        stopLicencePoll();
         enforceLicenceGate();
         /* Leaving the form, by any way, gives up the connection it started. */
         if (state.busy && state.screen !== 'SOURCE_FORM' && state.screen !== 'SOURCE_USB_M3U') {
@@ -11351,16 +11450,25 @@ var BuroApp = (function () {
             profile.photoDataUrl = safeProfilePhoto(draft.photoDataUrl);
         }
         catch (error) { showToast(t('profileName'), true); return; }
+        /* A new profile becomes the active one, so from a Kids profile it is also
+           a way out of it. */
+        if (!profile.isKids && (existing ? existing.isKids : kidsProfileActive())) {
+            withParentalPin(profile.name, function () { storeProfile(profile, existing); });
+        } else { storeProfile(profile, existing); }
+    }
+
+    function storeProfile(profile, existing) {
         BuroStorage.put('profiles', profile, function () {
             if (existing) {
                 state.profiles = state.profiles.map(function (row) { return row.id === profile.id ? profile : row; });
-                if (state.preferences.activeProfileId === profile.id) { state.activeProfile = profile; }
             } else {
                 state.profiles.push(profile);
-                state.activeProfile = profile;
                 state.preferences.activeProfileId = profile.id;
+                state.unlockedCategoryIds = {};
             }
             refreshActiveReferences();
+            /* The same profile with another Kids flag sees another catalogue. */
+            if (existing && existing.isKids !== profile.isKids) { resetCatalogueForSource(); }
             savePreferences();
             state.backStack = [];
             state.screen = 'SHELL'; state.section = existing ? 'PROFILES' : 'HOME'; state.screenData = null;
@@ -11379,6 +11487,11 @@ var BuroApp = (function () {
         var reminders;
         if (!profileId || state.profiles.length <= 1) { showToast(t('lastProfileCannotDelete'), true); return; }
         if (!draft.confirmDelete) { draft.confirmDelete = true; render(); return; }
+        if (!draft.pinConfirmed && kidsProfileActive() && state.activeProfile.id === profileId &&
+                state.preferences.parentalPin) {
+            withParentalPin(state.activeProfile.name, function () { state.screenData.pinConfirmed = true; deleteProfile(); });
+            return;
+        }
         favorites = state.favorites.filter(function (row) { return row.profileId === profileId; });
         progress = state.progress.filter(function (row) { return row.profileId === profileId; });
         reminders = state.reminders.filter(function (row) { return row.profileId === profileId; });
@@ -12757,7 +12870,7 @@ var BuroApp = (function () {
         data.catalogueTotalCount = Math.max(data.catalogueLocalTotalCount,
             Number(data.catalogueRemoteTotalCount) || 0);
         data.catalogueLoadingMore = false;
-        newFiltered = BuroDomain.applyCatalogueFilter(data.items || [], data.catalogueFilter);
+        newFiltered = BuroDomain.applyCatalogueFilter(allowedRows(data.items), data.catalogueFilter);
         newPageCount = Math.max(1, Math.ceil(newFiltered.length / CATALOGUE_PAGE_SIZE));
         if ((Number(data.cataloguePage) || 0) === oldPageCount - 1 && newPageCount > oldPageCount) {
             data.cataloguePage = oldPageCount;
@@ -12845,7 +12958,7 @@ var BuroApp = (function () {
         if (!data || data.kind !== 'category' || data.catalogueLoadingMore ||
                 (!data.catalogueHasMore && !data.catalogueRemoteHasMore)) { return; }
         category = data.category;
-        oldFiltered = BuroDomain.applyCatalogueFilter(data.items || [], data.catalogueFilter);
+        oldFiltered = BuroDomain.applyCatalogueFilter(allowedRows(data.items), data.catalogueFilter);
         oldPageCount = Math.max(1, Math.ceil(oldFiltered.length / CATALOGUE_PAGE_SIZE));
         data.catalogueLoadingMore = true;
         render();
@@ -14169,20 +14282,56 @@ var BuroApp = (function () {
         });
     }
 
+    /* What loosens the protection asks for the PIN first, once there is one.
+       `label` says on the PIN screen what is about to change. */
+    function withParentalPin(label, action) {
+        if (!state.preferences.parentalPin) { action(); return; }
+        pushScreen('PIN_UNLOCK', { label: label, pending: action });
+    }
+
     function unlockPendingCategory() {
-        var category = state.screenData && state.screenData.category;
+        var data = state.screenData;
+        var category = data && data.category;
         var input = document.getElementById('unlock-pin');
-        if (!category || !input) { return; }
+        if (!data || !(category || data.pending) || !input) { return; }
         BuroGuard.matches(input.value, state.preferences.parentalPin, function (matches) {
             var previous;
+            if (state.screen !== 'PIN_UNLOCK' || state.screenData !== data) { return; }
             if (!matches) { pinMessage(t('wrongPin'), true); return; }
-            state.unlockedCategoryIds[category.id] = true;
+            if (category) { state.unlockedCategoryIds[category.id] = true; }
             previous = state.backStack.pop();
             if (previous) {
                 state.screen = previous.screen; state.section = previous.section; state.screenData = previous.data;
             } else { state.screen = 'SHELL'; state.screenData = null; }
+            if (!category) { data.pending(); return; }
             openCategory(category.id);
         }, function (error) { pinMessage(friendlyError(error), true); });
+    }
+
+    function toggleCategoryGuard(property, action, categoryId) {
+        var category;
+        function apply() {
+            state.preferences[property] = BuroGuard.toggle(state.preferences[property], categoryId);
+            if (property === 'lockedCategoryIds') { state.unlockedCategoryIds[categoryId] = false; }
+            savePreferences(); render();
+        }
+        if (state.preferences[property].indexOf(categoryId) < 0) { apply(); return; }
+        category = state.categories.filter(function (row) { return row.id === categoryId; })[0];
+        withParentalPin(category ? category.name : '', function () {
+            apply();
+            focusActionId(action, categoryId);
+        });
+    }
+
+    function selectProfile(profile) {
+        state.preferences.activeProfileId = profile.id;
+        state.unlockedCategoryIds = {};
+        refreshActiveReferences(); savePreferences();
+        resetLibraryView();
+        clearTmdbDetails();
+        state.screen = 'SHELL'; state.section = 'HOME'; state.screenData = null; render();
+        retryPendingSharedTitle();
+        startActiveSourceHydration(false);
     }
 
     function selectPreference(property, value, values) {
@@ -14238,14 +14387,9 @@ var BuroApp = (function () {
         else if (action === 'profile-delete') { deleteProfile(); }
         else if (action === 'select-profile') {
             profile = state.profiles.filter(function (row) { return row.id === id; })[0];
-            if (profile) {
-                state.activeProfile = profile; state.preferences.activeProfileId = profile.id; refreshActiveReferences(); savePreferences();
-                resetLibraryView();
-                clearTmdbDetails();
-                state.screen = 'SHELL'; state.section = 'HOME'; state.screenData = null; render();
-                retryPendingSharedTitle();
-                startActiveSourceHydration(false);
-            }
+            if (profile && kidsProfileActive() && !profile.isKids) {
+                withParentalPin(profile.name, function () { selectProfile(profile); });
+            } else if (profile) { selectProfile(profile); }
         } else if (action === 'section') {
             homeLocalReturnData = null;
             /* A new section is a new start: nothing kept from the previous one
@@ -14440,6 +14584,7 @@ var BuroApp = (function () {
         else if (action === 'download-remove') { BuroDownloads.remove(id); render(); }
         else if (action === 'licence-activate') { pushScreen('LICENCE'); }
         else if (action === 'licence-redeem') { redeemLicenceKey(); }
+        else if (action === 'licence-check') { checkLicence(true); }
         else if (action === 'licence-inspect') {
             scheduleLicenceKeyInspection(state.screenData && state.screenData.licenceDraft, true);
         }
@@ -14529,17 +14674,19 @@ var BuroApp = (function () {
         else if (action === 'pin-unlock') { unlockPendingCategory(); }
         else if (action === 'toggle-adult-lock') {
             if (!state.preferences.parentalPin) { showToast(t('pinRequired'), true); }
-            else { state.preferences.lockAdultCategories = !state.preferences.lockAdultCategories; savePreferences(); render(); }
+            else if (state.preferences.lockAdultCategories) {
+                withParentalPin(t('lockAdult'), function () {
+                    state.preferences.lockAdultCategories = false; savePreferences(); render();
+                    focusMatching('[data-action="toggle-adult-lock"]');
+                });
+            } else { state.preferences.lockAdultCategories = true; savePreferences(); render(); }
         } else if (action === 'category-settings') { pushScreen('CATEGORY_SETTINGS', { kind: 'category-settings', page: 0 }); }
         else if (action === 'category-settings-page-next') { changeCategorySettingsPage(1); }
         else if (action === 'category-settings-page-previous') { changeCategorySettingsPage(-1); }
         else if (action === 'category-hidden') {
-            state.preferences.hiddenCategoryIds = BuroGuard.toggle(state.preferences.hiddenCategoryIds, id); savePreferences(); render();
+            toggleCategoryGuard('hiddenCategoryIds', action, id);
         } else if (action === 'category-locked') {
-            if (state.preferences.parentalPin) {
-                state.preferences.lockedCategoryIds = BuroGuard.toggle(state.preferences.lockedCategoryIds, id);
-                state.unlockedCategoryIds[id] = false; savePreferences(); render();
-            }
+            if (state.preferences.parentalPin) { toggleCategoryGuard('lockedCategoryIds', action, id); }
         } else if (action === 'subtitle-size-select') {
             selectPreference('subtitleSize', element.getAttribute('data-value'), ['small', 'medium', 'large', 'huge']);
         }
@@ -14873,7 +15020,9 @@ var BuroApp = (function () {
               para nada e arriscando registros repetidos por um erro passageiro.
             */
             BuroLicense.validate(function () {
-                if (state.ready) { render(); }
+                if (state.screen === 'LICENCE' && state.screenData && state.screenData.imposed &&
+                        BuroLicense.decide().allowed) { leaveLicenceGate(); }
+                else if (state.ready) { render(); }
                 /* Depois da licenca, e nao antes: o provisionamento so faz
                    sentido para um aparelho que o servidor ja conhece, e e o
                    registro que o apresenta. */
@@ -14903,6 +15052,8 @@ var BuroApp = (function () {
         document.addEventListener('visibilitychange', receiveRequestedAppControlOnResume);
         window.addEventListener('appcontrol', receiveRequestedAppControlEvent);
         window.addEventListener('focus', receiveRequestedAppControlOnResume);
+        document.addEventListener('visibilitychange', checkLicenceOnResume);
+        window.addEventListener('focus', checkLicenceOnResume);
         /* Pedido frio: no primeiro launch o evento pode ter ocorrido antes de o
            JavaScript registrar o listener, por isso consultamos o app atual. */
         receiveRequestedAppControl();

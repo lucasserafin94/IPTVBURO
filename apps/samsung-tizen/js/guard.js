@@ -8,8 +8,23 @@ var BuroGuard = (function () {
         sex: true, '+18': true, '18+': true
     };
 
+    /*
+      What a Kids profile does not see, in categories and in titles: the lists of
+      FamilyContentPolicy in the shared domain. They stay apart from ADULT_WORDS
+      because horror is a genre a grown-up may want, and must not ask for a PIN.
+    */
+    var KIDS_BLOCKED_WORDS = {
+        adult: true, adulto: true, erotic: true, erotica: true, erotico: true,
+        hentai: true, porn: true, porno: true, pornografia: true, sex: true, sexo: true, xxx: true,
+        terror: true, horror: true, suspense: true, thriller: true, gore: true, slasher: true
+    };
+    var ADULT_AGE_MARK = /(^|[^0-9])18[+]|[+]18([^0-9]|$)/;
+    /* A quick no for almost every title: a scan passes tens of thousands. */
+    var KIDS_BLOCKED_HINT = /18|adult|er.{1,2}tic|hentai|porn|sex|xxx|terror|horror|suspense|thriller|gore|slasher/i;
+
     function words(value) {
         return String(value || '').toLowerCase()
+            .replace(/[\u0300-\u036f]/g, '')
             .replace(/[àáâãäå]/g, 'a').replace(/[èéêë]/g, 'e')
             .replace(/[ìíîï]/g, 'i').replace(/[òóôõö]/g, 'o')
             .replace(/[ùúûü]/g, 'u').replace(/ç/g, 'c')
@@ -24,6 +39,16 @@ var BuroGuard = (function () {
         });
     }
 
+    function allowedForKids(name) {
+        var value = String(name || '');
+        if (!KIDS_BLOCKED_HINT.test(value)) { return true; }
+        value = words(value);
+        return !ADULT_AGE_MARK.test(value.join(' ')) && !value.some(function (word) {
+            return KIDS_BLOCKED_WORDS[word] === true ||
+                (word.charAt(word.length - 1) === 's' && KIDS_BLOCKED_WORDS[word.substring(0, word.length - 1)] === true);
+        });
+    }
+
     function contains(values, value) {
         return Array.isArray(values) && values.indexOf(String(value)) >= 0;
     }
@@ -31,7 +56,7 @@ var BuroGuard = (function () {
     function categoryVisible(category, preferences, isKids) {
         if (!category) { return true; }
         if (contains(preferences.hiddenCategoryIds, category.id)) { return false; }
-        if (isKids && looksAdult(category.name)) { return false; }
+        if (isKids && (looksAdult(category.name) || !allowedForKids(category.name))) { return false; }
         return true;
     }
 
@@ -91,6 +116,7 @@ var BuroGuard = (function () {
 
     return {
         looksAdult: looksAdult,
+        allowedForKids: allowedForKids,
         categoryVisible: categoryVisible,
         requiresPin: requiresPin,
         validPin: validPin,

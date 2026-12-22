@@ -348,6 +348,66 @@ async function run() {
     check('além da janela offline o app exige nova verificação',
         !decision.allowed && decision.reason === 'NEEDS_VERIFICATION');
 
+    /* The window is for who paid. What is over does not open again because the
+       licence server went out of reach. */
+    var DAY = 24 * 60 * 60 * 1000;
+    function daysFromNow(days) { return new Date(Date.now() + days * DAY).toISOString(); }
+    decision = decideWith('TRIAL', { verifiedAt: daysFromNow(-15), trialEndsAt: daysFromNow(-8) });
+    check('um teste vencido continua vencido passados catorze dias sem o servidor', decision.reason === 'TRIAL_ENDED');
+    decision = decideWith('ACTIVE', { verifiedAt: daysFromNow(-15), expiresAt: daysFromNow(-1) });
+    check('e uma assinatura vencida também', decision.reason === 'EXPIRED');
+    decision = decideWith('EXPIRED', { verifiedAt: daysFromNow(-15) });
+    check('e um documento que já dizia vencido', decision.reason === 'EXPIRED');
+    decision = decideWith('ACTIVE', { verifiedAt: daysFromNow(-15), expiresAt: daysFromNow(20) });
+    check('uma assinatura ainda válida só pede nova verificação', decision.reason === 'NEEDS_VERIFICATION');
+    decision = decideWith('TRIAL', { serverTime: daysFromNow(3), trialEndsAt: daysFromNow(5) });
+    check('atrasar o relógio não prolonga o teste', decision.reason === 'TRIAL_ENDED');
+    decision = decideWith('TRIAL', { serverTime: daysFromNow(0.5), trialEndsAt: daysFromNow(5) });
+    check('um relógio só um pouco atrasado não o encerra', decision.allowed);
+    decision = decideWith('ACTIVE', { serverTime: daysFromNow(300), expiresAt: daysFromNow(400) });
+    check('e uma TV que liga com a data errada não tranca quem pagou', decision.allowed);
+
+    process.stdout.write('Gravação no KeyManager\n');
+    /* A key manager that refuses an alias that exists, as the native one can. */
+    var keymanager = window.tizen.keymanager;
+    var looseSave = keymanager.saveData;
+    var writes = 0;
+    var refuse = null;
+    keymanager.saveData = function (name, value, password, success, failure) {
+        writes += 1;
+        if (window.__secure[name] || (refuse && refuse(value))) { failure({ name: 'InvalidValuesError' }); return; }
+        window.__secure[name] = value;
+        success();
+    };
+    window.BuroIdentity.sign = function (action, nonce, ok, no) { nonceSeen = nonce; originalSign(action, nonce, ok, no); };
+    var paidUntil = daysFromNow(30);
+    window.BuroNetwork.json = async function (options, success) {
+        success(await signedEnvelope({ deviceId: identity.deviceId, state: 'ACTIVE',
+            serverTime: new Date().toISOString(), expiresAt: paidUntil, nonce: nonceSeen }));
+    };
+    function storedState() { return JSON.parse(window.__secure['iptvburo.license.v1'] || '{}').state; }
+    function validateAgain() {
+        return promised(function (ok, no) { window.BuroLicense.validate(ok, no); });
+    }
+    window.__secure['iptvburo.license.v1'] = JSON.stringify({ state: 'TRIAL', deviceId: identity.deviceId,
+        trialEndsAt: daysFromNow(-1), verifiedAt: daysFromNow(-2) });
+    refuse = function (value) { return value.indexOf('ACTIVE') >= 0; };
+    await validateAgain();
+    check('se a gravação falha, o registro anterior volta', storedState() === 'TRIAL');
+    refuse = null;
+    await validateAgain();
+    check('a licença paga substitui o teste guardado', storedState() === 'ACTIVE');
+    writes = 0;
+    await validateAgain();
+    check('a mesma licença, conferida há pouco, não é regravada', writes === 0);
+    var aged = JSON.parse(window.__secure['iptvburo.license.v1']);
+    aged.verifiedAt = daysFromNow(-3);
+    window.__secure['iptvburo.license.v1'] = JSON.stringify(aged);
+    await validateAgain();
+    check('mas a data da conferência avança depois de um dia',
+        writes === 1 && Date.now() - Date.parse(JSON.parse(window.__secure['iptvburo.license.v1']).verifiedAt) < DAY);
+    keymanager.saveData = looseSave;
+
     window.close();
     process.stdout.write('\n');
     if (failures.length) {
