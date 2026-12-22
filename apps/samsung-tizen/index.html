@@ -41,6 +41,11 @@
 
     <div id="toast" class="toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
 
+    <!-- A moldura da previa do canal focado. Fica fora do overlay do player
+         porque nao e uma reproducao: e uma janela ao lado da lista, e o
+         overlay fica escondido enquanto a pessoa navega. -->
+    <div id="live-preview" class="live-preview" aria-hidden="true" hidden></div>
+
     <div id="player-overlay" class="player-overlay" role="region" aria-labelledby="player-title" hidden>
         <div class="player-topbar">
             <span class="brand-small">B</span>
@@ -56,10 +61,6 @@
              porque numa TV a pessoa ja tem o controle na mao e navegar ate um
              alvo custaria mais do que os trinta segundos que ele economiza. -->
         <button id="player-skip-intro" class="player-skip-intro" hidden></button>
-        <!-- A moldura da previa do canal focado. Fica fora do overlay do player
-             porque nao e uma reproducao: e uma janela ao lado da lista, e o
-             overlay inteiro apareceria por cima dela. -->
-        <div id="live-preview" class="live-preview" aria-hidden="true" hidden></div>
         <section id="player-next-panel" class="player-next-panel" role="status" aria-live="polite" hidden>
             <p id="player-next-title" class="player-next-title"></p>
             <p id="player-next-countdown" class="player-next-countdown"></p>

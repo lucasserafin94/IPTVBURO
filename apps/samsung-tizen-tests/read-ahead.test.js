@@ -19,16 +19,13 @@ check('o AVPlay recebe a unidade oficial em segundos',
 check('a unidade inválida antiga não volta',
     player.indexOf('PLAYER_BUFFER_SIZE_IN_TIME') < 0);
 /*
-  A partida continua no minimo; a retomada deixou de estar.
-
   `PLAYER_BUFFER_FOR_PLAY` e quanto precisa chegar ANTES de a imagem aparecer, e
   quatro segundos e o minimo oficial — pedir mais ali faria a tela esperar em vez
   de encher por baixo. Isso nao mudou e nao deve mudar.
 
-  `PLAYER_BUFFER_FOR_RESUME` mudou de proposito: e o reservatorio que decide se
-  uma queda de rede vira uma pausa na tela. Um filme guarda dois minutos, um
-  canal ao vivo guarda segundos, e `playback-buffering.test.js` mede os valores
-  executando o player em vez de ler o texto do arquivo.
+  `PLAYER_BUFFER_FOR_RESUME` e a mesma espera depois de um corte, e
+  `playback-buffering.test.js` mede os valores executando o player em vez de ler
+  o texto do arquivo.
 */
 check('a partida continua pedindo somente os quatro segundos mínimos',
     player.indexOf('var FAST_START_BUFFER_SECONDS = 4;') >= 0 &&

@@ -2490,6 +2490,16 @@ body.reduced-transparency .nav-rail, body.reduced-transparency .toast, body.redu
     pointer-events: none;
 }
 .live-preview[hidden] { display: none; }
+/* The video plane is under the page, so the whole interface needs a hole where
+   the frame is: a transparent background alone would leave the cards on top.
+   Outer edge clockwise, hole counter-clockwise, same numbers as PREVIEW_RECT
+   in app.js. */
+body.previewing .app-root {
+    -webkit-clip-path: polygon(0 0, 1920px 0, 1920px 1080px, 0 1080px, 0 0,
+        1376px 96px, 1376px 366px, 1856px 366px, 1856px 96px, 1376px 96px, 0 0);
+    clip-path: polygon(0 0, 1920px 0, 1920px 1080px, 0 1080px, 0 0,
+        1376px 96px, 1376px 366px, 1856px 366px, 1856px 96px, 1376px 96px, 0 0);
+}
 
 /*
   O guia ao vivo: canais de um lado, o que esta a dar do outro.
@@ -2503,6 +2513,9 @@ body.reduced-transparency .nav-rail, body.reduced-transparency .toast, body.redu
 .guide-layout { display: flex; height: 100%; }
 .guide-channels { width: 520px; flex: none; overflow-y: auto; margin-right: 32px; }
 .guide-panel { flex: 1; min-width: 0; overflow-y: auto; }
+/* The page buttons share the width of the channel column. */
+.guide-channels .catalogue-pagination { flex-wrap: wrap; }
+.guide-channels .catalogue-page-button { min-width: 0; margin: 6px; }
 
 .guide-channel {
     display: block; width: 100%; text-align: left;

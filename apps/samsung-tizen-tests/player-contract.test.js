@@ -23,13 +23,17 @@ function harness(prepareError, withDisplayMethod, withSilentSubtitle) {
     const errors = [];
     const subtitleCues = [];
     const silentSubtitleValues = [];
+    const displayRects = [];
+    const lifecycle = [];
     let playbackCallbacks = null;
     let state = 'NONE';
     const avplay = {
         getState: function () { return state; },
         open: function () { state = 'IDLE'; },
         setListener: function (callbacks) { playbackCallbacks = callbacks; },
-        setDisplayRect: function () {},
+        setDisplayRect: function (left, top, width, height) { displayRects.push([left, top, width, height].join(',')); },
+        suspend: function () { lifecycle.push('suspend'); },
+        restore: function () { lifecycle.push('restore'); },
         setBufferingParam: function (option, unit, amount) {
             bufferingParams.push({ option: option, unit: unit, amount: amount });
         },
@@ -63,6 +67,9 @@ function harness(prepareError, withDisplayMethod, withSilentSubtitle) {
         subtitleCues: subtitleCues,
         silentSubtitleValues: silentSubtitleValues,
         bufferingParams: bufferingParams,
+        displayRects: displayRects,
+        lifecycle: lifecycle,
+        avplay: avplay,
         callbacks: function () { return playbackCallbacks; }
     };
 }
@@ -71,12 +78,10 @@ process.stdout.write('Contrato AVPlay\n');
 const display = harness(null, true);
 display.player.play('https://media.public.test/video.m3u8');
 /*
-  A partida usa o minimo oficial; a retomada, nao mais.
-
-  Quatro segundos e o que precisa chegar ANTES de a imagem aparecer, e pedir mais
-  ali faria a tela esperar em vez de encher por baixo. A retomada e outra coisa:
-  e o reservatorio que decide se uma queda de rede vira uma pausa, e um filme
-  guarda dois minutos onde um canal ao vivo guarda segundos.
+  Both parameters are waits, not read-ahead: the first one before the first
+  picture, the second one before the picture comes back once the buffer ran dry.
+  The second used to ask for 120 seconds, which froze a film until two minutes
+  had been downloaded again.
 
   Esta chamada nao informa `isLive`, entao cai no caminho de arquivo — que e o
   caso do endereco `.m3u8` de video que ela usa.
@@ -86,10 +91,10 @@ check('a partida usa o mínimo oficial de quatro segundos',
     display.bufferingParams[0].option === 'PLAYER_BUFFER_FOR_PLAY' &&
     display.bufferingParams[0].unit === 'PLAYER_BUFFER_SIZE_IN_SECOND' &&
     display.bufferingParams[0].amount === 4);
-check('e a retomada de um arquivo guarda dois minutos',
+check('e a retomada de um arquivo espera poucos segundos, nao minutos',
     display.bufferingParams[1].option === 'PLAYER_BUFFER_FOR_RESUME' &&
     display.bufferingParams[1].unit === 'PLAYER_BUFFER_SIZE_IN_SECOND' &&
-    display.bufferingParams[1].amount === 120);
+    display.bufferingParams[1].amount >= 10 && display.bufferingParams[1].amount <= 15);
 check('modo inicial preserva proporcao',
     display.displayMethods.join(',') === 'PLAYER_DISPLAY_MODE_LETTER_BOX');
 check('somente os tres modos documentados ficam publicos',
@@ -107,6 +112,22 @@ check('ciclo usa os tres valores nativos e retorna ao original',
 check('mudanca de formato emite apenas codigo e identificador sanitizados',
     display.statuses.filter(function (entry) { return entry.code === 'DISPLAY_MODE'; }).length === 4 &&
     JSON.stringify(display.statuses).indexOf('media.public.test') === -1);
+display.player.play('https://media.public.test/canal.ts', 0, true, { left: 10, top: 20, width: 30, height: 40 });
+display.player.play('https://media.public.test/video.m3u8');
+check('a previa desenha na sua moldura e a reproducao volta a tela inteira',
+    display.displayRects.slice(-2).join(' ') === '10,20,30,40 0,0,1920,1080');
+
+const background = harness(null, true);
+check('sem reproducao nao ha o que suspender',
+    background.player.suspend() === false && background.lifecycle.length === 0);
+background.player.play('https://media.public.test/video.m3u8');
+check('sair e voltar suspende e restaura a sessao do AVPlay',
+    background.player.suspend() === true && background.player.restore() === true &&
+    background.lifecycle.join(',') === 'suspend,restore');
+background.avplay.restore = function () { throw new Error('InvalidStateError'); };
+check('uma TV que perdeu a sessao avisa em vez de derrubar o aplicativo',
+    background.player.restore() === false);
+
 display.callbacks().onsubtitlechange(2400, 'Legenda AVPlay');
 check('modo silencioso nativo preserva eventos para a camada de legenda estilizada',
     display.player.styledSubtitlesAvailable() &&

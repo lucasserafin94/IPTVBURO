@@ -58,6 +58,11 @@ var BuroApp = (function () {
     var previewTimer = null;
     var previewItemId = null;
     var previewPendingId = null;
+    /* The channel whose preview did not open, until the focus leaves it. */
+    var previewFailedId = null;
+    /* What was playing when the TV left the app, and whether AVPlay kept it. */
+    var playbackLeftBehind = false;
+    var playbackSuspended = false;
     var previewFrame;
     var subtitleOffsetMs = 0;
     var playerControlsTimer = null;
@@ -101,9 +106,6 @@ var BuroApp = (function () {
        sobrevive à varredura; o mapa grande de contagens é descartado. */
     var placeholderArtworkSourceId = null;
     var placeholderArtworkUrls = Object.create(null);
-    /* Cada pedido de página da prateleira ganha um número: uma resposta que
-       chega depois de o filtro mudar não pode substituir a atual. */
-    var catalogueShelfRequestId = 0;
     var HOME_ARTWORK_REDRAW_MILLIS = 500;
     /* Quantas categorias a Home busca de uma vez. Dezenas de requisições ao
        abrir o app deixariam a TV sem responder ao controle. */
@@ -252,6 +254,10 @@ var BuroApp = (function () {
       Quem esta so passando nunca chega a abrir nada.
     */
     var PREVIEW_DELAY_MILLIS = 1500;
+
+    /* Where the preview is drawn: the inside of `.live-preview`, and the hole
+       that `body.previewing .app-root` opens for it. */
+    var PREVIEW_RECT = { left: 1376, top: 96, width: 480, height: 270 };
     var EPISODE_PAGE_SIZE = 40;
     var CATEGORY_SETTINGS_PAGE_SIZE = 40;
     var LIBRARY_PAGE_SIZE = 40;
@@ -376,6 +382,19 @@ var BuroApp = (function () {
     /* Quantos canais de cada lado do foco valem a pena ir buscar antes de
        serem alcancados. O mesmo numero que o Windows e o Android usam. */
     var GUIDE_PREFETCH_RADIUS = 4;
+
+    /*
+      How long the XMLTV file of a playlist is not asked for again.
+
+      It holds every channel at once and can be very large, so a channel that is
+      missing from it says nothing new: asking again would download the same file
+      for each such channel the focus passes over.
+    */
+    var PLAYLIST_GUIDE_RETRY_MILLIS = 30 * 60 * 1000;
+    /* XMLTV reads under way by source, with who waits for each, and the last try. */
+    var playlistGuideWaiters = {};
+    var playlistGuideTriedAt = {};
+    var guideRedrawTimer = null;
 
     /*
       Quanto tempo uma falha de trailer e lembrada.
@@ -786,12 +805,7 @@ var BuroApp = (function () {
     function invalidateStreamingRegionState() {
         resetHomeStreamingShelves();
         resetCatalogueProviderDirectories();
-        serviceIndexRequestId += 1;
-        if (serviceIndexRequest && serviceIndexRequest.abort) { serviceIndexRequest.abort(); }
-        serviceIndex = null;
-        serviceIndexBuiltFor = null;
-        serviceIndexLoading = false;
-        serviceIndexRequest = null;
+        resetServiceIndexes();
         subscriptionRequestId += 1;
         if (subscriptionRequest && subscriptionRequest.abort) { subscriptionRequest.abort(); }
         subscriptionRequest = null;
@@ -957,11 +971,6 @@ var BuroApp = (function () {
         else if (action === 'subtitles') { openPlayerMenu('TEXT'); }
         else if (action === 'favorite') { togglePlayerFavorite(); }
         else if (action === 'guide') { openPlayerMenu('GUIDE'); }
-        /* Chegar a uma linha do guia ja escolhe esse canal: na televisao o
-           foco e a escolha, e pedir uma segunda tecla seria o trabalho que o
-           guia existe para tirar. */
-        else if (action === 'guide-focus') { focusGuideChannel(target.getAttribute('data-id')); }
-        else if (action === 'guide-watch') { beginPlayback(target.getAttribute('data-id'), 0); }
         else if (action === 'speed') { openPlayerMenu('SPEED'); }
         else if (action === 'aspect') { cyclePlayerDisplayMode(); }
         else if (action === 'sleep') { openPlayerMenu('SLEEP'); }
@@ -1238,7 +1247,35 @@ var BuroApp = (function () {
             beginCatchUp(playback.catchUpChannelId, playback.catchUpProgramme, position, automatic);
             return;
         }
+        if (playback.offline) { beginOfflinePlayback(playback.itemId, position, automatic); return; }
         beginPlayback(playback.itemId, position, automatic);
+    }
+
+    /*
+      The TV left the app (Home, Source, standby) or came back to it.
+
+      Everything on the way out is synchronous: the system stops JavaScript
+      right after this event, so whatever is left for later may never run.
+    */
+    function onVisibilityChange() {
+        var playing = document.body.classList.contains('playing');
+        if (document.hidden) {
+            persistProgress(false);
+            cancelPreview();
+            /* The countdown has no stream under it, and would open one unseen. */
+            if (nextEpisodeTarget) { stopPlayback(); return; }
+            playbackLeftBehind = Boolean(playing && currentPlayback && !playerErrorActive);
+            playbackSuspended = playbackLeftBehind && BuroPlayer.suspend();
+            return;
+        }
+        if (playbackLeftBehind && playing && currentPlayback && !playerErrorActive) {
+            /* A channel goes back to what is on now, not to where it stopped. */
+            if (currentPlayback.contentType === 'LIVE' || !playbackSuspended || !BuroPlayer.restore()) {
+                retryPlayback(true);
+            }
+        }
+        playbackLeftBehind = false;
+        playbackSuspended = false;
     }
 
     function handlePlayerErrorKey(keyCode) {
@@ -1315,14 +1352,41 @@ var BuroApp = (function () {
         function tick() {
             remaining -= 1;
             if (remaining > 0) { paint(); return; }
-            cancelNextEpisode(false);
-            playItem(next.id);
+            playNextEpisode(next.id);
         }
 
         cancelNextEpisode(false);
         nextEpisodeTarget = next;
         paint();
         nextEpisodeTimer = window.setInterval(tick, 1000);
+    }
+
+    /*
+      Starts the episode the countdown announced.
+
+      Unlike `playItem` it never asks whether to resume: the question is drawn
+      in the shell, which is hidden while the player is on screen. A partly
+      watched episode goes on from where it stopped, as the main button of the
+      series page already does.
+    */
+    function playNextEpisode(itemId) {
+        var progress = playbackProgress(itemId);
+        var decision;
+        if (typeof BuroLicense !== 'undefined' && BuroLicense.decide && licenceBlocks(BuroLicense.decide())) {
+            stopPlayback();
+            render();
+            return;
+        }
+        if (!findItemAndSource(itemId).item) {
+            stopPlayback();
+            showToast(t('unavailable'), true);
+            return;
+        }
+        cancelNextEpisode(true);
+        cancelPreview();
+        restoreSubtitleOffset();
+        decision = BuroDomain.resumeDecision(progress && progress.entry, true);
+        beginPlayback(itemId, decision.kind === 'resume' ? Number(decision.positionMs) || 0 : 0);
     }
 
     /* O rotulo do que vem a seguir: T2 E5 e o nome, se houver. O numero sozinho
@@ -1860,6 +1924,8 @@ var BuroApp = (function () {
 
     function refreshActiveReferences() {
         var profileId = state.preferences.activeProfileId;
+        var previousProfileId = state.activeProfile && state.activeProfile.id;
+        var previousSourceId = state.activeSource && state.activeSource.id;
         var sourceId;
         /* Perfil ou fonte diferente veem catálogos diferentes — um perfil Kids
            esconde categorias — então a Home guardada não vale para o próximo. */
@@ -1879,6 +1945,10 @@ var BuroApp = (function () {
         });
         if (!state.activeSource && state.sources.length) { state.activeSource = state.sources[0]; }
         invalidateStreamingRegionState();
+        if ((state.activeProfile && state.activeProfile.id) !== previousProfileId ||
+                (state.activeSource && state.activeSource.id) !== previousSourceId) {
+            resetCatalogueForSource();
+        }
     }
 
     /* Mesmos estados universais usados pelo Android: perfil, catálogo, arte e pronto. */
@@ -2862,12 +2932,12 @@ var BuroApp = (function () {
     /*
       Guarda a escolha e volta a desenhar.
 
-      Passa a valer na proxima vez que uma fonte e aberta e nao de imediato:
-      reconstruir o catalogo por baixo de quem esta a navegar esvaziaria o ecra que
-      a pessoa esta a ver.
+      O que ja foi lido respondia pelo outro conjunto de listas, por isso sai: o
+      interruptor vive nas Fontes, onde nenhuma prateleira esta a vista.
     */
     function toggleMergeSources() {
         state.preferences.mergeEverySource = !mergeEverySource();
+        resetCatalogueForSource();
         savePreferences();
         render();
     }
@@ -4126,7 +4196,8 @@ var BuroApp = (function () {
     function sourceCategories(contentType) {
         if (!state.activeSource) { return []; }
         return state.categories.filter(function (category) {
-            return category.sourceId === state.activeSource.id && category.contentType === contentType &&
+            return (mergeEverySource() || category.sourceId === state.activeSource.id) &&
+                category.contentType === contentType &&
                 BuroGuard.categoryVisible(category, state.preferences, Boolean(state.activeProfile && state.activeProfile.isKids));
         }).sort(function (a, b) { return (a.sortOrder || 0) - (b.sortOrder || 0); });
     }
@@ -4168,6 +4239,9 @@ var BuroApp = (function () {
 
     /* O filtro de serviço/gênero vigente para esta aba, criado sob demanda. */
     function catalogueScope(contentType) {
+        /* Each shelf numbers its own reads (`requestId`): an answer that arrives
+           after the filter changed must not replace the current one, and a read
+           started in another tab must not cancel this one. */
         if (!catalogueScopes[contentType]) {
             catalogueScopes[contentType] = {
                 query: '', genre: null, service: null, year: null, minimumRating: null,
@@ -4185,10 +4259,34 @@ var BuroApp = (function () {
                   troca no seletor de densidade, e a escolha vale para a aba.
                 */
                 layout: contentType === 'LIVE' ? 'compact' : 'poster',
-                rows: undefined, total: null, hasMore: false, loading: false
+                rows: undefined, total: null, hasMore: false, loading: false,
+                page: 0, stale: false, requestId: 0
             };
         }
         return catalogueScopes[contentType];
+    }
+
+    /* The guide lists the live channels in a scope of its own: sharing the one of
+       the Live tab made a search typed there hide channels from the guide. */
+    function scopeContentType(scopeKey) { return scopeKey === 'GUIDE' ? 'LIVE' : scopeKey; }
+
+    function clearCatalogueFilters(scope) {
+        scope.query = '';
+        scope.genre = null;
+        scope.service = null;
+        scope.year = null;
+        scope.minimumRating = null;
+        scope.openPicker = null;
+    }
+
+    /* Drops what was read, and whatever read is still under way. */
+    function forgetCatalogueAnswer(scope) {
+        scope.requestId += 1;
+        scope.rows = undefined;
+        scope.total = null;
+        scope.hasMore = false;
+        scope.loading = false;
+        scope.stale = false;
     }
 
     /*
@@ -4204,14 +4302,33 @@ var BuroApp = (function () {
       o filtro. Falha em silêncio — isto acrescenta um filtro a uma tela que
       funciona sem ele.
     */
-    var serviceIndex = null;
-    var serviceIndexBuiltFor = null;
-    var serviceIndexLoading = false;
-    var serviceIndexRequest = null;
-    var serviceIndexRequestId = 0;
+    /* One per content type: the films a service carries say nothing about its series. */
+    var serviceIndexes = {
+        MOVIE: { index: null, builtFor: null, loading: false, request: null, requestId: 0, triedFor: null, triedAt: 0 },
+        SERIES: { index: null, builtFor: null, loading: false, request: null, requestId: 0, triedFor: null, triedAt: 0 }
+    };
+    /* The filter bar asks for the index on every redraw. Without remembering an
+       attempt that brought nothing, each redraw would scan the whole database and
+       call TMDb again, and the answer would redraw the screen. */
+    var SERVICE_INDEX_RETRY_MILLIS = 10 * 60 * 1000;
 
-    function currentServiceIndex() {
-        return serviceIndex || BuroServiceIndex.empty();
+    function currentServiceIndex(contentType) {
+        var slot = serviceIndexes[contentType];
+        return slot && slot.index || BuroServiceIndex.empty();
+    }
+
+    function resetServiceIndexes() {
+        Object.keys(serviceIndexes).forEach(function (contentType) {
+            var slot = serviceIndexes[contentType];
+            slot.requestId += 1;
+            if (slot.request && slot.request.abort) { slot.request.abort(); }
+            slot.index = null;
+            slot.builtFor = null;
+            slot.loading = false;
+            slot.request = null;
+            slot.triedFor = null;
+            slot.triedAt = 0;
+        });
     }
 
     /*
@@ -4310,12 +4427,24 @@ var BuroApp = (function () {
     function ensureServiceIndex(contentType) {
         var key = BuroTmdb.keyForProfile(state.activeProfile && state.activeProfile.id);
         var region = activeTmdbRegion();
-        var cacheKey = key ? region + '|' + contentType : null;
+        var slot = serviceIndexes[contentType];
+        var sourceId = mergeEverySource() ? null : (state.activeSource && state.activeSource.id);
+        var cacheKey = region + '|' + (sourceId || '*');
         var requestId;
-        if (!key || serviceIndexLoading) { return; }
-        if (serviceIndexBuiltFor === cacheKey && serviceIndex && !serviceIndex.isEmpty()) { return; }
-        serviceIndexLoading = true;
-        requestId = ++serviceIndexRequestId;
+        /* Nothing came back: remembers it, so that the redraw does not ask again. */
+        function finishEmpty() {
+            if (requestId !== slot.requestId) { return; }
+            slot.loading = false;
+            slot.request = null;
+            slot.triedFor = cacheKey;
+            slot.triedAt = Date.now();
+            render();
+        }
+        if (!key || !slot || slot.loading) { return; }
+        if (slot.builtFor === cacheKey && slot.index && !slot.index.isEmpty()) { return; }
+        if (slot.triedFor === cacheKey && Date.now() - slot.triedAt < SERVICE_INDEX_RETRY_MILLIS) { return; }
+        slot.loading = true;
+        requestId = ++slot.requestId;
         /* Sem `render()` aqui: esta função é chamada de dentro do desenho da
            barra, e redesenhar no meio do desenho é recursão. O "procurando"
            aparece no próximo quadro, que os retornos abaixo provocam. */
@@ -4328,32 +4457,26 @@ var BuroApp = (function () {
           da TV para usar três campos.
         */
         BuroStorage.fold('items', function (accumulator, item) {
-            if (item && item.contentType === contentType &&
-                    (!state.activeSource || item.sourceId === state.activeSource.id)) {
+            if (item && item.contentType === contentType && (!sourceId || item.sourceId === sourceId)) {
                 accumulator.push({ id: item.id, name: item.name, year: item.year });
             }
             return accumulator;
         }, [], function (library) {
-            if (requestId !== serviceIndexRequestId) { return; }
-            if (!library.length) { serviceIndexLoading = false; render(); return; }
-            serviceIndexRequest = BuroTmdb.loadServiceTitles(key, region, state.preferences.language,
+            if (requestId !== slot.requestId) { return; }
+            if (!library.length) { finishEmpty(); return; }
+            slot.request = BuroTmdb.loadServiceTitles(key, region, state.preferences.language,
                 null, function (byService) {
-                    var built = BuroServiceIndex.build(byService, library);
-                    if (requestId !== serviceIndexRequestId) { return; }
-                    serviceIndexLoading = false;
-                    serviceIndexRequest = null;
-                    if (!built.isEmpty()) { serviceIndex = built; serviceIndexBuiltFor = cacheKey; }
+                    var built;
+                    if (requestId !== slot.requestId) { return; }
+                    built = BuroServiceIndex.build(byService, library);
+                    if (built.isEmpty()) { finishEmpty(); return; }
+                    slot.loading = false;
+                    slot.request = null;
+                    slot.index = built;
+                    slot.builtFor = cacheKey;
                     render();
-                }, function () {
-                    if (requestId !== serviceIndexRequestId) { return; }
-                    serviceIndexLoading = false;
-                    serviceIndexRequest = null;
-                    render();
-                });
-        }, function () {
-            if (requestId !== serviceIndexRequestId) { return; }
-            serviceIndexLoading = false; render();
-        });
+                }, finishEmpty, contentType === 'SERIES' ? 'SERIES' : 'MOVIES');
+        }, finishEmpty);
     }
 
     /*
@@ -4410,14 +4533,15 @@ var BuroApp = (function () {
           "só Netflix" sem saber se a função existe, está quebrada ou não se
           aplica à lista dele.
         */
-        if (parts.hasProviders || !currentServiceIndex().isEmpty()) {
+        if (parts.hasProviders || !currentServiceIndex(contentType).isEmpty()) {
             chips += pickerSlot('service', contentType,
                 '<button class="scope-chip compact filter-labelled focusable ' + (scope.service ? 'selected' : '') +
                 '" data-action="catalogue-pick-service">' +
                 '<small>' + t('serviceSelector') + '</small><strong>' + escapeHtml(serviceLabel) + '</strong></button>');
         } else {
             chips += '<span class="scope-chip compact filter-labelled disabled"><small>' + t('serviceSelector') +
-                '</small><strong>' + escapeHtml(t(serviceIndexLoading ? 'servicesLoading' : 'servicesUnavailable')) +
+                '</small><strong>' + escapeHtml(t(serviceIndexes[contentType] && serviceIndexes[contentType].loading ?
+                    'servicesLoading' : 'servicesUnavailable')) +
                 '</strong></span>';
             /*
               Pedido aqui e não ao abrir o seletor: sem índice o chip não é
@@ -4576,10 +4700,10 @@ var BuroApp = (function () {
                 /* Do índice: o rótulo leva a contagem, que é o que permite julgar
                    se vale filtrar por ele — "Netflix (128)" diz mais do que
                    "Netflix" numa lista onde o cruzamento pode ter casado pouco. */
-                currentServiceIndex().services().forEach(function (label) {
+                currentServiceIndex(contentType).services().forEach(function (label) {
                     options.push({
                         value: label,
-                        label: label + ' (' + currentServiceIndex().countFor(label) + ')',
+                        label: label + ' (' + currentServiceIndex(contentType).countFor(label) + ')',
                         selected: scope.service === label
                     });
                 });
@@ -5064,9 +5188,10 @@ var BuroApp = (function () {
       mesma regra: um total que não bate com o que a página mostra é pior do que
       não mostrar total nenhum.
     */
-    function catalogueMatcher(contentType, categories) {
-        var scope = catalogueScope(contentType);
-        var sourceId = state.activeSource && state.activeSource.id;
+    function catalogueMatcher(scopeKey, categories) {
+        var contentType = scopeContentType(scopeKey);
+        var scope = catalogueScope(scopeKey);
+        var sourceId = mergeEverySource() ? null : (state.activeSource && state.activeSource.id);
         var needle = BuroDomain.foldAccents(BuroDomain.trim(scope.query || ''));
         var allowed = null;
         var allowedItems = null;
@@ -5084,7 +5209,7 @@ var BuroApp = (function () {
             if (!Object.keys(allowed).length) {
                 allowed = null;
                 allowedItems = {};
-                currentServiceIndex().idsFor(scope.service).forEach(function (id) {
+                currentServiceIndex(contentType).idsFor(scope.service).forEach(function (id) {
                     allowedItems[id] = true;
                 });
             }
@@ -5163,7 +5288,7 @@ var BuroApp = (function () {
     }
 
     function loadCatalogueShelf(contentType, more) {
-        var categories = sourceCategories(contentType);
+        var categories = sourceCategories(scopeContentType(contentType));
         var scope = catalogueScope(contentType);
         var matcher = catalogueMatcher(contentType, categories);
         var requestId;
@@ -5183,15 +5308,22 @@ var BuroApp = (function () {
           quando ela voltar.
         */
         if (scope.loading && more) { return; }
-        requestId = ++catalogueShelfRequestId;
+        requestId = ++scope.requestId;
         scope.loading = true;
-        if (!more) { scope.total = null; }
+        if (!more && !scope.stale) { scope.total = null; }
+        scope.stale = false;
 
         function withTotal(total) {
-            if (requestId !== catalogueShelfRequestId) { return; }
+            if (requestId !== scope.requestId) { return; }
+            /* A catalogue that shrank may have fewer pages than the one being
+               read: the last page is the answer, not an empty shelf. */
+            if (!more && offset > 0 && offset >= total) {
+                scope.page = Math.max(0, Math.ceil(total / CATALOGUE_BLOCK_SIZE) - 1);
+                offset = scope.page * CATALOGUE_BLOCK_SIZE;
+            }
             BuroStorage.wherePage('items', catalogueDuplicateMatcher(matcher), offset, CATALOGUE_BLOCK_SIZE, function (result) {
                 var fresh = result.rows || [];
-                if (requestId !== catalogueShelfRequestId) { return; }
+                if (requestId !== scope.requestId) { return; }
                 scope.loading = false;
                 scope.total = total;
                 scope.rows = loaded.concat(fresh);
@@ -5205,7 +5337,7 @@ var BuroApp = (function () {
                 render();
                 hydrateShelfArtwork(contentType, fresh);
             }, function () {
-                if (requestId !== catalogueShelfRequestId) { return; }
+                if (requestId !== scope.requestId) { return; }
                 scope.loading = false;
                 scope.rows = loaded;
                 scope.hasMore = false;
@@ -5218,7 +5350,7 @@ var BuroApp = (function () {
            aliviar a TV. */
         if (more && scope.total != null) { withTotal(scope.total); return; }
         BuroStorage.countWhere('items', catalogueDuplicateMatcher(matcher), withTotal, function () {
-            if (requestId !== catalogueShelfRequestId) { return; }
+            if (requestId !== scope.requestId) { return; }
             scope.loading = false;
             scope.rows = [];
             scope.total = 0;
@@ -5311,7 +5443,7 @@ var BuroApp = (function () {
         var total = Number(scope.total) || 0;
         var rows = scope.rows || [];
         var heading;
-        if (scope.rows === undefined && !scope.loading) {
+        if ((scope.rows === undefined || scope.stale) && !scope.loading) {
             window.setTimeout(function () { loadCatalogueShelf(contentType, false); }, 0);
         }
         heading = '<div class="section-heading catalogue-shelf-heading"><h2>' + t('catalogue') + '</h2>' +
@@ -5462,6 +5594,7 @@ var BuroApp = (function () {
     }
 
     function currentCatalogueType() {
+        if (state.section === 'GUIDE') { return 'GUIDE'; }
         return state.section === 'LIVE' ? 'LIVE' :
             (state.section === 'MOVIES' ? 'MOVIE' : 'SERIES');
     }
@@ -5471,20 +5604,16 @@ var BuroApp = (function () {
         var scope = catalogueScope(currentCatalogueType());
         scope.year = mode === 'current' ? new Date().getFullYear() : null;
         scope.openPicker = null;
-        scope.rows = undefined;
+        scope.page = 0;
+        forgetCatalogueAnswer(scope);
         render();
     }
 
     function resetCatalogueScope() {
-        var contentType = state.section === 'LIVE' ? 'LIVE' :
-            (state.section === 'MOVIES' ? 'MOVIE' : 'SERIES');
-        var scope = catalogueScope(contentType);
-        scope.query = '';
-        scope.genre = null;
-        scope.service = null;
-        scope.year = null;
-        scope.minimumRating = null;
-        scope.rows = undefined;
+        var scope = catalogueScope(currentCatalogueType());
+        clearCatalogueFilters(scope);
+        scope.page = 0;
+        forgetCatalogueAnswer(scope);
         /* O chip "Limpar filtros" some depois de limpar, então aqui o foco não
            tem para onde voltar: cai no primeiro chip, que é o de gênero. */
         focusIndex = 0;
@@ -5492,13 +5621,38 @@ var BuroApp = (function () {
     }
 
     function invalidateCatalogueShelves() {
-        catalogueShelfRequestId += 1;
         Object.keys(catalogueScopes).forEach(function (contentType) {
-            catalogueScopes[contentType].rows = undefined;
-            catalogueScopes[contentType].total = null;
-            catalogueScopes[contentType].hasMore = false;
-            catalogueScopes[contentType].loading = false;
+            forgetCatalogueAnswer(catalogueScopes[contentType]);
         });
+    }
+
+    /* The same catalogue with new content: filters and page stay, and what is on
+       screen stays until the new page arrives, so nobody loses their place. */
+    function refreshCatalogueShelves() {
+        Object.keys(catalogueScopes).forEach(function (contentType) {
+            var scope = catalogueScopes[contentType];
+            if (scope.genre && !state.categories.some(function (row) { return row.id === scope.genre; })) {
+                scope.genre = null;
+                forgetCatalogueAnswer(scope);
+                return;
+            }
+            scope.requestId += 1;
+            scope.loading = false;
+            scope.stale = true;
+        });
+    }
+
+    /* Another catalogue: nothing that was read or chosen for the previous one is
+       still true. The chosen genre is a category id of that source. */
+    function resetCatalogueForSource() {
+        Object.keys(catalogueScopes).forEach(function (contentType) {
+            clearCatalogueFilters(catalogueScopes[contentType]);
+            catalogueScopes[contentType].page = 0;
+            forgetCatalogueAnswer(catalogueScopes[contentType]);
+        });
+        state.guideFocusedId = null;
+        resetServiceIndexes();
+        forgetHomeCache();
     }
 
     function detailDuration(value) {
@@ -8164,6 +8318,8 @@ var BuroApp = (function () {
             state.categories = [];
             state.items = [];
             forgetHomeCache();
+            invalidateCatalogueShelves();
+            resetServiceIndexes();
             catalogueSize = 0;
             catalogueSizeMeasuredAt = 0;
             /* Todo cache em memória é indexado por id de item, e os itens
@@ -8797,6 +8953,7 @@ var BuroApp = (function () {
                 clearTmdbDetails();
                 BuroTmdb.clearShelfCache();
                 resetHomeStreamingShelves();
+                resetServiceIndexes();
                 state.screenData = { messageKey: 'tmdbSaved', error: false }; render();
             }, function () {
                 state.screenData = { messageKey: 'tmdbSecureError', error: true }; render();
@@ -8817,6 +8974,7 @@ var BuroApp = (function () {
             clearTmdbDetails();
             BuroTmdb.clearShelfCache();
             resetHomeStreamingShelves();
+            resetServiceIndexes();
             state.screenData = { messageKey: 'tmdbCleared', error: false };
         } else { state.screenData = { messageKey: 'tmdbSecureError', error: true }; }
         render();
@@ -9891,7 +10049,7 @@ var BuroApp = (function () {
       trabalho que o guia existe para tirar.
     */
     function renderGuide() {
-        var scope = catalogueScope('LIVE');
+        var scope = catalogueScope('GUIDE');
         var channels = scope.rows || [];
         var nowSeconds = Math.floor(Date.now() / 1000);
         var focusedId = state.guideFocusedId;
@@ -9899,8 +10057,8 @@ var BuroApp = (function () {
         var lista;
         var painel;
 
-        if (scope.rows === undefined && !scope.loading) {
-            window.setTimeout(function () { loadCatalogueShelf('LIVE', false); }, 0);
+        if ((scope.rows === undefined || scope.stale) && !scope.loading) {
+            window.setTimeout(function () { loadCatalogueShelf('GUIDE', false); }, 0);
         }
         channels.forEach(function (channel) {
             if (channel.id === focusedId) { focused = channel; }
@@ -9922,8 +10080,11 @@ var BuroApp = (function () {
                 '</button>';
         }).join('');
 
+        if (Number(scope.total) > CATALOGUE_BLOCK_SIZE) { lista += cataloguePager('GUIDE', scope); }
+
         if (!focused) {
-            painel = '<p class="guide-empty">' + escapeHtml(t('guideNoSchedule')) + '</p>';
+            painel = '<p class="guide-empty">' +
+                escapeHtml(t(scope.rows === undefined ? 'loadingCatalogue' : 'guideNoSchedule')) + '</p>';
         } else {
             painel = guidePanel(focused, state.guideSchedules[focused.id], nowSeconds);
         }
@@ -9988,30 +10149,57 @@ var BuroApp = (function () {
         var idade;
         var found;
         var secret;
-        if (buscadoEm) {
+        var tvgId;
+        var cached;
+        /* A channel without a schedule is remembered as empty, not as never asked:
+           otherwise every pass over it would ask the provider again, and the panel
+           would say "loading" for good. */
+        function finish(schedule) {
+            delete state.guideInFlight[channel.id];
+            state.guideFetchedAt[channel.id] = Math.floor(Date.now() / 1000);
+            guideRemember(channel.id, schedule || []);
+            scheduleGuideRedraw();
+        }
+        if (buscadoEm && state.guideSchedules[channel.id] !== undefined) {
             idade = nowSeconds - buscadoEm;
             if (idade >= 0 && idade < GUIDE_FRESHNESS_SECONDS) { return; }
         }
         if (state.guideInFlight[channel.id]) { return; }
         found = findItemAndSource(channel.id);
-        if (!found.item || !found.source || found.source.type !== 'XTREAM') { return; }
-        state.guideInFlight[channel.id] = true;
+        if (!found.item || !found.source) { return; }
         try { secret = BuroStorage.secureGet(found.source.id); }
-        catch (error) { delete state.guideInFlight[channel.id]; return; }
-        BuroXtream.loadLiveEpg(secret, channel, function (schedule) {
-            delete state.guideInFlight[channel.id];
-            state.guideFetchedAt[channel.id] = nowSeconds;
-            guideRemember(channel.id, schedule || []);
-            if (state.section === 'GUIDE') { render(); }
-        }, function () {
-            /* Um canal sem programacao fica registado como vazio, e nao por
-               buscar: caso contrario cada passagem por ele pedia outra vez a
-               mesma resposta ao fornecedor. */
-            delete state.guideInFlight[channel.id];
-            state.guideFetchedAt[channel.id] = nowSeconds;
-            guideRemember(channel.id, []);
-            if (state.section === 'GUIDE') { render(); }
+        catch (error) { finish([]); return; }
+        if (found.source.type === 'XTREAM') {
+            state.guideInFlight[channel.id] = true;
+            BuroXtream.loadLiveEpg(secret, channel, finish, function () { finish([]); });
+            return;
+        }
+        if (!secret || (found.source.type !== 'REMOTE_M3U' && found.source.type !== 'LOCAL_M3U')) {
+            finish([]);
+            return;
+        }
+        tvgId = BuroDomain.trim(found.item.locator && found.item.locator.tvgId);
+        cached = tvgId ? BuroXmltv.schedule(found.source.id, tvgId) : [];
+        if (cached.length || !tvgId || !BuroXmltv.safeUrls(secret.epgUrls).length ||
+                (!playlistGuideWaiters[found.source.id] &&
+                Date.now() - (playlistGuideTriedAt[found.source.id] || 0) < PLAYLIST_GUIDE_RETRY_MILLIS)) {
+            finish(cached.slice(0, 100));
+            return;
+        }
+        state.guideInFlight[channel.id] = true;
+        loadPlaylistGuide(found.source, secret, found.item, function () { return true; }, function () {
+            finish(BuroXmltv.schedule(found.source.id, tvgId).slice(0, 100));
         });
+    }
+
+    /* The channel in focus and its neighbours answer one by one, sometimes in the
+       same instant: one redraw serves them all. */
+    function scheduleGuideRedraw() {
+        if (guideRedrawTimer) { return; }
+        guideRedrawTimer = window.setTimeout(function () {
+            guideRedrawTimer = null;
+            if (state.section === 'GUIDE') { render(); }
+        }, 0);
     }
 
     /*
@@ -10023,7 +10211,7 @@ var BuroApp = (function () {
       usam -- vem do modelo partilhado.
     */
     function focusGuideChannel(channelId) {
-        var scope = catalogueScope('LIVE');
+        var scope = catalogueScope('GUIDE');
         var channels = scope.rows || [];
         var index = -1;
         var primeiro;
@@ -10041,6 +10229,17 @@ var BuroApp = (function () {
         for (i = primeiro; i <= ultimo; i += 1) {
             if (i !== index) { loadGuideSchedule(channels[i]); }
         }
+    }
+
+    /* The arrows moved the focus: in the guide, reaching a channel chooses it.
+       Called by the key handler and not by `applyFocus`, which `render` calls. */
+    function followGuideFocus() {
+        var element = focusables[focusIndex];
+        var channelId;
+        if (state.screen !== 'SHELL' || state.section !== 'GUIDE' || !element ||
+                element.getAttribute('data-action') !== 'guide-focus') { return; }
+        channelId = element.getAttribute('data-id');
+        if (channelId !== state.guideFocusedId) { focusGuideChannel(channelId); }
     }
 
     function guideRemember(channelId, schedule) {
@@ -10393,10 +10592,24 @@ var BuroApp = (function () {
             previewItemId = null;
             BuroPlayer.stop();
             if (previewFrame) { previewFrame.hidden = true; }
+            document.body.classList.remove('previewing');
         }
         /* O alvo pendente sai junto: sem isto, sair da lista e voltar ao mesmo
            canal nao reabriria a previa, porque o alvo continuaria "igual". */
         previewPendingId = null;
+    }
+
+    /* The player speaks for the preview only while nothing is really playing. */
+    function previewing() {
+        return Boolean(previewItemId) && !document.body.classList.contains('playing');
+    }
+
+    /* A channel that does not open just loses its preview. It is remembered so
+       that the next redraw over the same row does not open it again. */
+    function previewFailed() {
+        var itemId = previewItemId;
+        cancelPreview();
+        previewFailedId = itemId;
     }
 
     /*
@@ -10429,6 +10642,8 @@ var BuroApp = (function () {
           mover o foco para outro canal e voltar.
         */
         if (itemId && itemId === previewPendingId && (previewTimer || previewItemId)) { return; }
+        if (itemId && itemId === previewFailedId) { return; }
+        previewFailedId = null;
         /* Cancelar primeiro, marcar depois: `cancelPreview` limpa o alvo
            pendente, e faze-lo na outra ordem apagaria a marca recem-posta e a
            guarda acima nunca valeria. */
@@ -10453,11 +10668,11 @@ var BuroApp = (function () {
         catch (ignoredSecret) { return; }
         previewItemId = itemId;
         if (previewFrame) { previewFrame.hidden = false; }
+        document.body.classList.add('previewing');
         /* A URL e produzida aqui e some quando a chamada retorna, como na
            reproducao normal — resolucao tardia, sem nada guardado. */
-        /* `true`: a previa e sempre de um canal ao vivo, e um buffer de dois
-           minutos ali atrasaria a imagem sem comprar nada. */
-        try { BuroPlayer.play(BuroXtream.resolvePlayback(secret, found.item.locator), 0, true); }
+        /* `true`: a previa e sempre de um canal ao vivo. */
+        try { BuroPlayer.play(BuroXtream.resolvePlayback(secret, found.item.locator), 0, true, PREVIEW_RECT); }
         catch (ignoredPlay) { cancelPreview(); }
     }
 
@@ -10732,10 +10947,8 @@ var BuroApp = (function () {
                             currentCatalogueType() !== catalogueType) { return; }
                     /* Invalida tambem uma leitura do filtro anterior que ainda
                        esteja percorrendo o IndexedDB. */
-                    scope.rows = undefined;
-                    scope.total = null;
-                    scope.hasMore = false;
-                    scope.loading = false;
+                    forgetCatalogueAnswer(scope);
+                    scope.page = 0;
                     scope.openPicker = null;
                     render();
                 }, SEARCH_DEBOUNCE_MILLIS);
@@ -11256,9 +11469,11 @@ var BuroApp = (function () {
     }
 
     function assignSourceToProfile(source) {
+        var previousSourceId = state.activeSource && state.activeSource.id;
         if (!state.activeProfile) { return; }
         state.activeProfile.sourceId = source.id;
         state.activeSource = source;
+        if (previousSourceId !== source.id) { resetCatalogueForSource(); }
         BuroStorage.put('profiles', state.activeProfile, function () {}, function () {});
     }
 
@@ -11326,8 +11541,9 @@ var BuroApp = (function () {
             state.progress = state.progress.filter(function (row) { return !itemIds[row.itemId]; });
             state.profiles.forEach(function (profile) { if (profile.sourceId === sourceId) { profile.sourceId = null; } });
             delete playlistMemory[sourceId];
-            BuroXmltv.clear(sourceId);
+            forgetPlaylistGuide(sourceId);
             refreshActiveReferences();
+            refreshCatalogueShelves();
             savePreferences();
             state.backStack = [];
             state.screen = 'SHELL'; state.section = 'SOURCES'; state.screenData = null;
@@ -11774,6 +11990,7 @@ var BuroApp = (function () {
                 if (key.indexOf(updated.id + ':') === 0) { delete artworkRequests[key]; }
             });
             refreshActiveReferences();
+            refreshCatalogueShelves();
             refreshDraft.refreshing = false;
             refreshDraft.refreshError = null;
             refreshDraft.refreshSuccess = replaceAllItems;
@@ -11874,7 +12091,7 @@ var BuroApp = (function () {
                 updatedSecret = m3uSecretWithGuide(secret, snapshot.parsed);
                 BuroStorage.secureSave(source.id, updatedSecret, function () {
                     updatedSecret = null;
-                    BuroXmltv.clear(source.id);
+                    forgetPlaylistGuide(source.id);
                     finishSourceRefresh(requestId, source, snapshot.categories, snapshot.items, true,
                         snapshot.parsed.entries, draft);
                 }, function (error) { updatedSecret = null; failed(error); });
@@ -12227,6 +12444,7 @@ var BuroApp = (function () {
         BuroStorage.put('sources', updated, function () {
             state.sources = state.sources.map(function (row) { return row.id === updated.id ? updated : row; });
             refreshActiveReferences();
+            refreshCatalogueShelves();
             if (state.screen === 'SOURCE_MANAGE' && state.screenData && state.screenData.sourceId === updated.id) {
                 state.screenData.refreshing = false;
                 state.screenData.refreshError = null;
@@ -13269,10 +13487,10 @@ var BuroApp = (function () {
         });
     }
 
-    function beginOfflinePlayback(downloadId, startPositionMs) {
+    function beginOfflinePlayback(downloadId, startPositionMs, preserveRetryBudget) {
         var entry = BuroDownloads.list().filter(function (candidate) { return candidate.id === downloadId; })[0];
         var playback;
-        playbackRetry.reset();
+        if (preserveRetryBudget !== true) { playbackRetry.reset(); }
         if (!entry || entry.state !== 'COMPLETED') { showToast(t('unavailable'), true); return; }
         currentPlayback = {
             itemId: entry.id, title: entry.name, contentType: entry.contentType, positionMs: Math.max(0, Number(startPositionMs) || 0),
@@ -13399,8 +13617,20 @@ var BuroApp = (function () {
         render();
     }
 
-    function loadM3uGuideIds(source, item, requestId, secret) {
-        var currentTvgId = BuroDomain.trim(item.locator && item.locator.tvgId);
+    /* The guide of this playlist is about to be, or was, replaced. */
+    function forgetPlaylistGuide(sourceId) {
+        BuroXmltv.clear(sourceId);
+        delete playlistGuideTriedAt[sourceId];
+        state.guideFetchedAt = {};
+    }
+
+    /*
+      Reads the XMLTV file of a playlist, once for everyone who is waiting.
+
+      `wanted` is asked before the download starts, so that leaving the screen in
+      time saves it; `done` runs on success and on failure alike.
+    */
+    function loadPlaylistGuide(source, secret, item, wanted, done) {
         var initial = { ids: [], seen: {} };
         function addId(accumulator, candidate) {
             var value = BuroDomain.trim(candidate && candidate.locator && candidate.locator.tvgId);
@@ -13411,15 +13641,28 @@ var BuroApp = (function () {
             }
             return accumulator;
         }
-        function requestGuide(result) {
-            if (!m3uGuideRequestCurrent(requestId, item.id)) { return; }
-            if (!result.seen[currentTvgId.toLowerCase()]) { result = addId(result, item); }
-            BuroXmltv.load(source.id, secret.epgUrls, result.ids, function () {
-                finishM3uGuide(requestId, item, BuroXmltv.schedule(source.id, currentTvgId));
-            }, function () { finishM3uGuide(requestId, item, []); });
+        function finish() {
+            var waiters = playlistGuideWaiters[source.id];
+            delete playlistGuideWaiters[source.id];
+            waiters.forEach(function (waiter) { waiter.done(); });
         }
+        function requestGuide(result) {
+            var waiters = playlistGuideWaiters[source.id];
+            if (!waiters.some(function (waiter) { return waiter.wanted(); })) {
+                delete playlistGuideWaiters[source.id];
+                return;
+            }
+            waiters.forEach(function (waiter) { addId(result, waiter.item); });
+            playlistGuideTriedAt[source.id] = Date.now();
+            BuroXmltv.load(source.id, secret.epgUrls, result.ids, finish, finish);
+        }
+        if (playlistGuideWaiters[source.id]) {
+            playlistGuideWaiters[source.id].push({ item: item, wanted: wanted, done: done });
+            return;
+        }
+        playlistGuideWaiters[source.id] = [{ item: item, wanted: wanted, done: done }];
         BuroStorage.foldByIndex('items', 'byType', [source.id, 'LIVE'], addId, initial,
-            requestGuide, function () { requestGuide(addId(initial, item)); });
+            requestGuide, function () { requestGuide(initial); });
     }
 
     function openM3uLiveDetails(item, source, originSection) {
@@ -13438,7 +13681,9 @@ var BuroApp = (function () {
         focusIndex = 0;
         render();
         if (!state.screenData.epgLoading) { return; }
-        loadM3uGuideIds(source, item, requestId, secret);
+        loadPlaylistGuide(source, secret, item, function () {
+            return m3uGuideRequestCurrent(requestId, item.id);
+        }, function () { finishM3uGuide(requestId, item, BuroXmltv.schedule(source.id, tvgId)); });
         secret = null;
     }
 
@@ -13559,10 +13804,15 @@ var BuroApp = (function () {
     }
 
     function resolveM3uPlayback(source, secret, item, startPositionMs) {
+        /* The playlist can take half a minute to arrive, and by then the person
+           may have left or opened something else. */
+        var playback = currentPlayback;
         resolveM3uItemUrl(source, item, function (url) {
+            if (currentPlayback !== playback) { url = null; return; }
             BuroPlayer.play(url, startPositionMs, isLiveContent(item.contentType));
             url = null;
         }, function (error) {
+            if (currentPlayback !== playback) { return; }
             playbackFailed({ code: error && error.code === 'NETWORK_ERROR' ?
                 'PLAYBACK_CONNECTION' : 'PLAYBACK_SOURCE_UNAVAILABLE' });
         }, secret);
@@ -14050,6 +14300,7 @@ var BuroApp = (function () {
         else if (action === 'movie-details') { rememberHomeLocalReturn(element); openMovieDetails(id); }
         else if (action === 'series-details') { rememberHomeLocalReturn(element); openSeriesById(id); }
         else if (action === 'live-details') { rememberHomeLocalReturn(element); openLiveDetails(id); }
+        else if (action === 'guide-focus' || action === 'guide-watch') { playItem(id); }
         else if (action === 'trailer') { openTrailer(id); }
         else if (action === 'person') { openPerson(element.getAttribute('data-name')); }
         else if (action === 'person-local') { openPersonLocal(id); }
@@ -14214,7 +14465,6 @@ var BuroApp = (function () {
     function onKeyDown(event) {
         var K = BuroKeys.CODES;
         var active = document.activeElement;
-        var chosenNext;
         if (BuroTrailer.isOpen()) {
             if (event.keyCode === K.RETURN || event.keyCode === K.STOP) { BuroTrailer.close(); }
             else if (event.keyCode === K.ENTER || event.keyCode === K.PLAY_PAUSE ||
@@ -14243,9 +14493,7 @@ var BuroApp = (function () {
             if (nextEpisodeTarget) {
                 if (event.keyCode === K.ENTER || event.keyCode === K.PLAY_PAUSE ||
                         event.keyCode === K.PLAY) {
-                    chosenNext = nextEpisodeTarget;
-                    cancelNextEpisode(false);
-                    playItem(chosenNext.id);
+                    playNextEpisode(nextEpisodeTarget.id);
                 } else if (event.keyCode === K.RETURN || event.keyCode === K.STOP) {
                     cancelNextEpisode(true);
                     stopPlayback();
@@ -14325,7 +14573,7 @@ var BuroApp = (function () {
                 event.keyCode !== K.RETURN && event.keyCode !== K.UP && event.keyCode !== K.DOWN) { return; }
         if (event.keyCode === K.LEFT || event.keyCode === K.UP ||
                 event.keyCode === K.RIGHT || event.keyCode === K.DOWN) {
-            moveDirectional(event.keyCode); event.preventDefault();
+            moveDirectional(event.keyCode); followGuideFocus(); event.preventDefault();
         }
         else if (event.keyCode === K.YELLOW) {
             if (focusables[focusIndex] && ['play', 'movie-details', 'series-details', 'live-details'].indexOf(
@@ -14405,7 +14653,9 @@ var BuroApp = (function () {
         startGuideClock();
         BuroPlayer.setListeners({
             onStatus: function (code, value) {
-                var message = playerStatusText(code, value);
+                var message;
+                if (previewing()) { return; }
+                message = playerStatusText(code, value);
                 playerStatus.textContent = message;
                 playerStatus.classList.remove('error');
                 if (code === 'PREPARING' || code === 'RESUMING' || code === 'BUFFERING') {
@@ -14419,19 +14669,29 @@ var BuroApp = (function () {
                 refreshPlayerActionBar();
                 showPlayerControls();
             },
-            onError: function (error) { playerStatus.classList.add('error'); playbackFailed(error); },
+            onError: function (error) {
+                if (previewing()) { previewFailed(); return; }
+                playerStatus.classList.add('error');
+                playbackFailed(error);
+            },
             onTime: function (position, duration) {
+                if (previewing()) { return; }
                 playerWaiting.hidden = true;
                 overlay.setAttribute('aria-busy', 'false');
                 updatePlaybackTime(position, duration);
                 updateSkipIntro();
             },
-            onSubtitle: showPlayerSubtitle,
+            onSubtitle: function (text, duration) {
+                if (!previewing()) { showPlayerSubtitle(text, duration); }
+            },
             onComplete: function () {
-                var visual = capturePlaybackReturnVisual();
-                var finishedId = currentPlayback && currentPlayback.itemId;
+                var visual;
+                var finishedId;
                 var progressChanged;
                 var next;
+                if (previewing()) { previewFailed(); return; }
+                visual = capturePlaybackReturnVisual();
+                finishedId = currentPlayback && currentPlayback.itemId;
                 progressChanged = persistProgress(true);
                 /* LIVE e catch-up não gravam progresso; ainda assim o fim
                    natural precisa encerrar a sessão em memória. */
@@ -14548,6 +14808,7 @@ var BuroApp = (function () {
 
         document.addEventListener('keydown', onKeyDown);
         document.addEventListener('keyup', onKeyUp);
+        document.addEventListener('visibilitychange', onVisibilityChange);
         document.addEventListener('visibilitychange', receiveRequestedAppControlOnResume);
         window.addEventListener('appcontrol', receiveRequestedAppControlEvent);
         window.addEventListener('focus', receiveRequestedAppControlOnResume);

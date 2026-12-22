@@ -691,7 +691,8 @@ var BuroTmdb = (function () {
       dar — e o erro de um serviço não derruba os outros: um índice com quatro
       serviços é melhor do que nenhum.
     */
-    function loadServiceTitles(key, region, locale, progress, success, failure) {
+    function loadServiceTitles(key, region, locale, progress, success, failure, kind) {
+        var isSeries = kind === 'SERIES';
         var active = null;
         var stopped = false;
         var services = [];
@@ -715,13 +716,13 @@ var BuroTmdb = (function () {
                 nextService();
                 return;
             }
-            active = request('discover/movie', key, (function () {
-                var params = discoverParams(service.id, region, 'MOVIES');
+            active = request(isSeries ? 'discover/tv' : 'discover/movie', key, (function () {
+                var params = discoverParams(service.id, region, isSeries ? 'SERIES' : 'MOVIES');
                 params.language = language(locale);
                 params.page = page;
                 return params;
             }()), function (payload) {
-                var titles = discoveredTitles(payload, false);
+                var titles = discoveredTitles(payload, isSeries);
                 if (!byService[service.name]) { byService[service.name] = []; }
                 titles.forEach(function (row) {
                     byService[service.name].push({ title: row.title, year: row.year });
@@ -741,7 +742,7 @@ var BuroTmdb = (function () {
                 nextService();
             });
         }
-        active = request('watch/providers/movie', key, {
+        active = request(isSeries ? 'watch/providers/tv' : 'watch/providers/movie', key, {
             language: language(locale), watch_region: region
         }, function (payload) {
             services = directory(payload);

@@ -1,20 +1,14 @@
 /*
-  Um filme le minutos a frente; um canal ao vivo, nao.
+  How long the picture stays frozen after the network failed.
 
-  Um filme que para porque a conexao tropecou dez segundos e a falha mais visivel
-  deste aplicativo, e e evitavel: um filme e um arquivo, entao o player pode estar
-  minutos a frente e nao notar um corte tao curto.
+  AVPlay's PLAYER_BUFFER_FOR_RESUME is how much has to arrive before the picture
+  comes back once the buffer ran dry. It is not a read-ahead: asking for the two
+  minutes of the shared `PlaybackBuffering` here kept a film frozen for a minute
+  or more after a cut of a few seconds.
 
-  Um canal ao vivo nao tem "a frente" — o que ainda nao foi transmitido nao pode
-  ser lido cedo. Um buffer grande ali nao compra nada e custa duas coisas: o canal
-  comeca mais tarde, e a imagem fica atrasada, o que transforma um jogo no grito
-  do vizinho chegando antes do gol.
-
-  A distincao e o desenho inteiro. Um numero so para os dois deixaria o ao vivo
-  inassistivel, ou os filmes tao fragis quanto eram.
-
-  O Windows ja seguia `PlaybackBuffering` do dominio compartilhado; a TV era a
-  unica das tres a aplicar o mesmo buffer aos dois.
+  A film still waits a little longer than a live channel, so that a weak
+  connection does not stop again right away; a live channel takes the official
+  minimum of four seconds, because every extra second leaves it behind.
 */
 'use strict';
 
@@ -81,23 +75,18 @@ function startSecondsFor(window, isLive) {
 
 var window = loadPlayer();
 
-process.stdout.write('Um filme guarda minutos; um canal, segundos\n');
-check('um filme le dois minutos a frente',
-    resumeSecondsFor(window, false) === 120);
-/*
-  Ao vivo fica pequeno de proposito. Cada segundo acrescentado aqui e um segundo
-  que o espectador fica atras do que esta acontecendo.
-*/
-check('um canal ao vivo guarda so segundos',
-    resumeSecondsFor(window, true) === 2);
-check('e a diferenca entre os dois e grande, nao um ajuste fino',
-    resumeSecondsFor(window, false) > resumeSecondsFor(window, true) * 10);
+process.stdout.write('A imagem volta em segundos depois de um corte\n');
+check('um filme volta depois de poucos segundos, nao de minutos',
+    resumeSecondsFor(window, false) >= 10 && resumeSecondsFor(window, false) <= 15);
+check('um canal ao vivo usa o minimo oficial de quatro segundos',
+    resumeSecondsFor(window, true) === 4);
+check('e um filme ainda espera mais do que um canal',
+    resumeSecondsFor(window, false) > resumeSecondsFor(window, true));
 
 process.stdout.write('A partida continua rapida nos dois casos\n');
 /*
-  A parte que se erra facil: `PLAYER_BUFFER_FOR_PLAY` e quanto precisa chegar
-  ANTES de a imagem aparecer. Pedir 120 ali faria a tela esperar dois minutos
-  em vez de encher por baixo — o oposto do que este ajuste existe para fazer.
+  `PLAYER_BUFFER_FOR_PLAY` e quanto precisa chegar ANTES de a imagem aparecer.
+  Pedir 120 ali faria a tela esperar dois minutos.
 */
 check('o filme comeca com o minimo, e nao com dois minutos de espera',
     startSecondsFor(window, false) === 4);

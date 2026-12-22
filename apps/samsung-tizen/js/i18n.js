@@ -480,7 +480,7 @@ var BuroI18n = (function () {
             sleepTimer: 'Temporizador', sleepTimerOff: 'Sem temporizador', sleepTimerMinutes: '{minutes} minutos', sleepTimerEpisodeEnd: 'Ao fim deste episódio', sleepTimerRemaining: 'Para em {minutes} min', sleepTimerFired: 'Temporizador: reprodução encerrada',
             playerNextUp: 'A seguir', playerNextIn: 'Começa em {seconds} s · ENTER para ver já · RETURN para sair',
             playerNow: 'Agora: {title}', playerNext: 'A seguir: {title}', epgUnavailable: 'Seu provedor não enviou guia para este canal. Muitas listas não trazem nenhum — não há nada errado com o aplicativo nem com a sua conexão.',
-            guideTitle: 'Guia', guideNow: 'Agora', guideNoSchedule: 'Este canal nao enviou programacao.', guideWatch: 'Ver este canal', epgLoading: 'Carregando programacao...',
+            guideTitle: 'Guia', guideNow: 'Agora', guideNoSchedule: 'Este canal não enviou programação.', guideWatch: 'Ver este canal', epgLoading: 'Carregando programação…',
             bootProfiles: 'Preparando seus perfis…', bootCatalogue: 'Carregando seu catálogo…',
             bootArtwork: 'Preparando a experiência visual…', bootHome: 'Montando sua tela inicial…',
             bootCoversDetail: '{completed}/{total} capas iniciais prontas', bootReady: 'Tudo pronto.', bootStageLabel: 'PREPARANDO SUA BURO',

@@ -259,18 +259,19 @@ var BuroPlayer = (function () {
       coisas — o canal comeca mais tarde, e a imagem fica atrasada, o que
       transforma um jogo no grito do vizinho chegando antes do gol.
 
-      Os numeros sao os do dominio compartilhado, que o Windows ja segue:
-      PlaybackBuffering.ON_DEMAND_MILLIS e LIVE_MILLIS. A TV era a unica das
-      tres a aplicar o mesmo buffer aos dois.
+      Neither AVPlay parameter means "read this far ahead"; AVPlay decides that
+      by itself. PLAYER_BUFFER_FOR_PLAY is how much must arrive before the first
+      picture, and PLAYER_BUFFER_FOR_RESUME how much must arrive before the
+      picture comes back after the buffer ran dry. The shared
+      PlaybackBuffering.ON_DEMAND_MILLIS is a read-ahead, so its two minutes do
+      not belong here: they would keep a film frozen until two minutes had been
+      downloaded again.
 
-      O parametro que NAO muda e o de partida. PLAYER_BUFFER_FOR_PLAY e quanto
-      precisa chegar antes de a imagem aparecer, e o minimo oficial e quatro:
-      pedir 120 ali faria a tela esperar dois minutos em vez de encher por
-      baixo. O que cresce e o de retomada, que e onde o AVPlay acumula e o que
-      decide se uma queda de rede vira uma pausa na tela.
+      A film waits a little longer than the start does, so a weak connection
+      does not stop again right away. A live channel takes the official minimum.
     */
-    var ON_DEMAND_RESUME_SECONDS = 120;
-    var LIVE_RESUME_SECONDS = 2;
+    var ON_DEMAND_RESUME_SECONDS = 12;
+    var LIVE_RESUME_SECONDS = 4;
 
     function applyFastStartBuffering(isLive) {
         try {
@@ -288,8 +289,11 @@ var BuroPlayer = (function () {
         }
     }
 
-    function play(url, startPositionMs, isLive) {
+    /* `displayRect` is only given by the channel preview; without it the
+       picture takes the whole screen. */
+    function play(url, startPositionMs, isLive, displayRect) {
         var token;
+        var rect = displayRect || { left: 0, top: 0, width: 1920, height: 1080 };
         var initialPosition = Math.max(0, Number(startPositionMs) || 0);
         if (!available()) {
             fail({ code: 'PLAYBACK_UNSUPPORTED' });
@@ -307,7 +311,7 @@ var BuroPlayer = (function () {
             webapis.avplay.open(url);
             phase = 'OPEN';
             webapis.avplay.setListener(callbacks(token));
-            webapis.avplay.setDisplayRect(0, 0, 1920, 1080);
+            webapis.avplay.setDisplayRect(rect.left, rect.top, rect.width, rect.height);
             if (displayModeAvailable()) { applyDisplayMode(displayMode); }
             /* Antes de preparar: o limite so pode ser definido no estado IDLE.
                `isLive` decide o tamanho — um canal nao tem o que ler adiante. */
@@ -360,6 +364,25 @@ var BuroPlayer = (function () {
         if (!available() || phase !== 'PAUSED') { return; }
         try { webapis.avplay.play(); phase = 'PLAYING'; status('PLAYING'); }
         catch (error) { fail(classifyFailure(error)); }
+    }
+
+    /*
+      The TV takes the hardware decoder away when the app leaves the screen.
+      AVPlay keeps the session only when it is told so, and both calls answer
+      whether it worked: a caller that gets false has to open the stream again.
+    */
+    function suspend() {
+        if (!available() || (phase !== 'PLAYING' && phase !== 'PAUSED') ||
+                typeof webapis.avplay.suspend !== 'function') { return false; }
+        try { webapis.avplay.suspend(); return true; }
+        catch (ignoredSuspend) { return false; }
+    }
+
+    function restore() {
+        if (!available() || (phase !== 'PLAYING' && phase !== 'PAUSED') ||
+                typeof webapis.avplay.restore !== 'function') { return false; }
+        try { webapis.avplay.restore(); return true; }
+        catch (ignoredRestore) { return false; }
     }
 
     function togglePause() {
@@ -501,6 +524,8 @@ var BuroPlayer = (function () {
         stop: stop,
         pause: pause,
         resume: resume,
+        suspend: suspend,
+        restore: restore,
         togglePause: togglePause,
         seekBy: seekBy,
         cycleAudio: function () { cycleTrack('AUDIO'); },

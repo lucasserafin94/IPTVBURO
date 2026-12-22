@@ -367,6 +367,12 @@ function run() {
                 return entry.url.indexOf('/discover/movie?') >= 0 && entry.url.indexOf('page=2') >= 0;
             }));
     }
+    requests.length = 0;
+    window.BuroTmdb.loadServiceTitles(key, 'BR', 'pt-BR', null, function () {}, function () {}, 'SERIES');
+    check('o índice de serviços das séries pergunta por séries',
+        requests.some(function (entry) { return entry.url.indexOf('/watch/providers/tv?') >= 0; }) &&
+        requests.some(function (entry) { return entry.url.indexOf('/discover/tv?') >= 0; }) &&
+        !requests.some(function (entry) { return /\/movie\?/.test(entry.url); }));
     window.BuroTmdb.loadSubscriptionTitle(key, movieShelves[0].titles[0], 'BR', 'pt-BR',
         function (value) { subscriptionSelection = value; }, function () {});
     check('detalhe combina página e buckets de disponibilidade sem inventar preço',
