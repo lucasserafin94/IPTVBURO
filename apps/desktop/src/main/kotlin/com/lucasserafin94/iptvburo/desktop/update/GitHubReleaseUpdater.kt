@@ -1,5 +1,6 @@
 package com.lucasserafin94.iptvburo.desktop.update
 
+import com.lucasserafin94.iptvburo.desktop.DesktopStorage
 import com.google.gson.JsonParser
 import com.lucasserafin94.iptvburo.desktop.build.DESKTOP_RELEASE_VERSION
 import com.lucasserafin94.iptvburo.desktop.ui.DesktopStrings
@@ -232,9 +233,7 @@ class GitHubReleaseUpdater(
             if (com.sun.jna.Platform.isMac()) {
                 return Path.of(System.getProperty("user.home"), "Library", "Caches", "IPTVBURO", "updates")
             }
-            val localAppData = System.getenv("LOCALAPPDATA")?.takeIf(String::isNotBlank)
-            val root = localAppData?.let(Path::of) ?: Path.of(System.getProperty("user.home"), "AppData", "Local")
-            return root.resolve("IPTVBURO").resolve("updates")
+            return windowsUpdatesDirectory()
         }
 
         /**
@@ -643,6 +642,16 @@ internal fun isMacInstallerName(
 private fun openMacDiskImage(path: Path): Boolean =
     runCatching { ProcessBuilder("/usr/bin/open", path.toAbsolutePath().toString()).start().waitFor() == 0 }
         .getOrDefault(false)
+
+/**
+ * Where Windows updates are kept: the user's data folder, never the folder the app is installed in.
+ *
+ * They used to be downloaded into `%LOCALAPPDATA%\IPTVBURO\updates`, inside the installation.
+ * Removing the old product erases that whole folder, so the major upgrade deleted the very MSI it
+ * was reading, failed with error 1316, and took the update script with it. On 24/12/2026 that left
+ * a machine without the app, going from 4.5.0 to 4.6.0.
+ */
+internal fun windowsUpdatesDirectory(): Path = DesktopStorage.localData().resolve("updates")
 
 internal fun isWindowsInstallerName(value: String): Boolean =
     value.matches(Regex("(?i)IPTV[-_]?BURO[-_A-Za-z0-9.]*\\.msi"))

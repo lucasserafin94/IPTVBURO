@@ -1,5 +1,6 @@
 package com.lucasserafin94.iptvburo.desktop.update
 
+import com.lucasserafin94.iptvburo.desktop.DesktopStorage
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.readText
@@ -149,5 +150,14 @@ class UpdateScriptSafetyTest {
             commands[guard].contains("goto :verify"),
             "an already-installed version means verify and relaunch, not remove",
         )
+    }
+
+    /** Removing the old product erases the install folder, and with it any installer kept there. */
+    @Test
+    fun `updates are never kept inside the installation folder`() {
+        val installFolder = DesktopStorage.legacyLocalData().toAbsolutePath().normalize()
+        val updates = windowsUpdatesDirectory().toAbsolutePath().normalize()
+
+        assertFalse(updates.startsWith(installFolder), "$updates is erased together with $installFolder")
     }
 }
