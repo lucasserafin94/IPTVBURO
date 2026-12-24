@@ -108,17 +108,17 @@ As duas aplicações passam a compartilhar a numeração, e estão na mesma pág
 versão. O Android continua em prévia: o APK é de depuração e não é uma versão de
 loja.
 
-**➜ [Página da versão v4.5.0](https://github.com/lucasserafin94/IPTVBURO/releases/tag/v4.5.0)**
+**➜ [Página da versão v4.6.0](https://github.com/lucasserafin94/IPTVBURO/releases/tag/v4.6.0)**
 · [todas as versões](https://github.com/lucasserafin94/IPTVBURO/releases)
 
 | Plataforma | Baixar |
 |---|---|
-| Windows 10/11 (64 bits) | [`IPTV-BURO-v4.5.0-windows-x64-unsigned.msi`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-windows-x64-unsigned.msi) — sem assinatura, veja a nota abaixo |
-| Android / Android TV (prévia) | [`IPTV-BURO-v4.5.0-android-debug.apk`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-android-debug.apk) |
-| macOS, Apple Silicon | [`IPTV-BURO-v4.5.0-macos-arm64-unsigned.dmg`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-macos-arm64-unsigned.dmg) — sem assinatura |
-| macOS, Intel | [`IPTV-BURO-v4.5.0-macos-x64-unsigned.dmg`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/IPTV-BURO-v4.5.0-macos-x64-unsigned.dmg) — sem assinatura |
+| Windows 10/11 (64 bits) | [`IPTV-BURO-v4.6.0-windows-x64-unsigned.msi`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.6.0/IPTV-BURO-v4.6.0-windows-x64-unsigned.msi) — sem assinatura, veja a nota abaixo |
+| Android / Android TV (prévia) | [`IPTV-BURO-v4.6.0-android-debug.apk`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.6.0/IPTV-BURO-v4.6.0-android-debug.apk) |
+| macOS, Apple Silicon | [`IPTV-BURO-v4.6.0-macos-arm64-unsigned.dmg`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.6.0/IPTV-BURO-v4.6.0-macos-arm64-unsigned.dmg) — sem assinatura |
+| macOS, Intel | [`IPTV-BURO-v4.6.0-macos-x64-unsigned.dmg`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.6.0/IPTV-BURO-v4.6.0-macos-x64-unsigned.dmg) — sem assinatura |
 
-O [`SHA256SUMS.txt`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.5.0/SHA256SUMS.txt)
+O [`SHA256SUMS.txt`](https://github.com/lucasserafin94/IPTVBURO/releases/download/v4.6.0/SHA256SUMS.txt)
 da mesma página permite conferir os arquivos.
 
 > [!NOTE]

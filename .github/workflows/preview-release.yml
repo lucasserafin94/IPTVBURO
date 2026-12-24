@@ -60,8 +60,24 @@ jobs:
           # whose Compose UI tests need a display and fail on a headless Linux runner. The Windows
           # job runs those, on a machine that can actually draw them.
           ./gradlew :apps:android-tv:testDebugUnitTest :packages:domain-model:jvmTest :packages:metadata-client:test :apps:android-tv:lintDebug :apps:android-tv:assembleDebug --stacktrace
+
+      # Apart from the build, so no Gradle plugin or test ever sees the key. Without the secrets
+      # this fails: a release under a throwaway key cannot be installed over the previous one.
+      - name: Sign with the permanent key
+        env:
+          ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          ANDROID_SIGNING_PASSWORD: ${{ secrets.ANDROID_SIGNING_PASSWORD }}
+        run: |
+          if [[ -z "$ANDROID_SIGNING_KEYSTORE_BASE64" || -z "$ANDROID_SIGNING_PASSWORD" ]]; then
+            echo "The Android signing secrets are not configured." >&2
+            exit 1
+          fi
+          export ANDROID_SIGNING_KEYSTORE="$RUNNER_TEMP/iptvburo-android.p12"
+          trap 'rm -f "$ANDROID_SIGNING_KEYSTORE"' EXIT
+          (umask 077 && base64 -d <<< "$ANDROID_SIGNING_KEYSTORE_BASE64" > "$ANDROID_SIGNING_KEYSTORE")
           mkdir -p artifacts
-          cp apps/android-tv/build/outputs/apk/debug/android-tv-debug.apk \
+          bash scripts/sign-android-apk.sh \
+            apps/android-tv/build/outputs/apk/debug/android-tv-debug.apk \
             "artifacts/IPTV-BURO-${RELEASE_TAG}-android-debug.apk"
 
       - name: Upload Android package

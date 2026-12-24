@@ -4,11 +4,29 @@ Todas as mudanças relevantes do IPTV BURO serão registradas neste arquivo.
 
 ## [Não lançado]
 
+## [4.6.0] - 2026-12-24 (Windows, macOS, Android)
+
 ### Corrigido
 
 - **Android**: os pacotes passam a ser assinados sempre com a mesma chave, e uma versão nova
   instala por cima da anterior sem perder os dados. Quem está na 4.5.0 ou anterior precisa
-  desinstalar uma última vez.
+  desinstalar uma última vez, o que apaga os perfis e favoritos deste aparelho.
+- **Windows, macOS e Android**
+  - Continuações e refilmagens (Rocky II e IV, Blade Runner e Blade Runner 2049) não viram
+    mais um cartão só.
+  - Um título terminado pode ser assistido de novo e retomado.
+  - Um perfil novo recebe os favoritos dos outros aparelhos, e um relógio adiantado não faz
+    mais ignorar mudanças.
+  - A senha bloqueia o mesmo conteúdo adulto que o filtro Kids, e um ano ou número de canais
+    não é mais confundido com marca de 18+.
+- **Xtream**: gravações usam o horário do servidor, uma assinatura vencida ou bloqueada é
+  avisada, e um servidor sem uma das seções não impede mais a entrada.
+- **Stalker**: a entrada funciona em portais que antes falhavam, e os canais mantêm a
+  categoria e o logotipo.
+- **Listas M3U e guias**: listas com um caractere mal codificado, endereços com símbolos e
+  guias XMLTV imperfeitos são lidos. No Windows e no macOS, o ajuste `tvg-shift` é aplicado.
+- **Samsung (código, sem pacote nesta versão)**: reprodução, guia, favoritos, bloqueio por
+  senha e downloads USB corrigidos.
 
 ## [4.5.0] - 2026-12-07 (Windows, macOS, Android)
 

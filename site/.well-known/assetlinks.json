@@ -5,7 +5,8 @@
       "namespace": "android_app",
       "package_name": "com.lucasserafin94.iptvburo",
       "sha256_cert_fingerprints": [
-        "FD:C8:AD:9D:B3:49:47:54:E9:1C:A3:7E:8D:A6:45:C6:0F:98:EA:60:2C:D6:63:64:E4:2C:0A:EA:00:B2:33:A0"
+        "FD:C8:AD:9D:B3:49:47:54:E9:1C:A3:7E:8D:A6:45:C6:0F:98:EA:60:2C:D6:63:64:E4:2C:0A:EA:00:B2:33:A0",
+        "64:A5:08:10:4C:96:D0:8B:14:3D:07:64:DF:88:51:F8:AA:78:EE:46:F5:5A:50:46:C5:77:90:B9:03:0F:F0:7E"
       ]
     }
   }

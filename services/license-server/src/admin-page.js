@@ -13,7 +13,7 @@
  * The version every platform is released at. Update it with each release: it is what the panel's
  * "APP DESATUALIZADO" tag and filter compare against. See IMPLANTAR.md.
  */
-const CURRENT_APP_VERSION = '4.5.0';
+const CURRENT_APP_VERSION = '4.6.0';
 
 export function adminPage() {
   return `<!doctype html>

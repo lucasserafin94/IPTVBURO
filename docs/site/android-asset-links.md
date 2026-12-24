@@ -6,8 +6,8 @@ impressão digital aqui bater com o certificado que assinou o APK instalado.
 
 ## Qual impressão está publicada
 
-Hoje: a do **keystore de debug**, porque é ele que assina o APK de prévia
-distribuído nos releases do GitHub.
+Duas: a do **keystore de debug** local (abaixo) e a da **chave permanente**, que assina
+os APKs dos releases do GitHub desde a 4.6.0 e está fixada em `scripts/sign-android-apk.sh`.
 
 ```text
 FD:C8:AD:9D:B3:49:47:54:E9:1C:A3:7E:8D:A6:45:C6:0F:98:EA:60:2C:D6:63:64:E4:2C:0A:EA:00:B2:33:A0
