@@ -62,12 +62,18 @@ class VlcDesktopPlayer(
     /**
      * Decoder policy for this player process.
      *
-     * The single-title player keeps software decoding as its conservative compatibility default.
-     * Multiview opts into [VlcHardwareDecoding.AUTOMATIC]: four simultaneous software decoders can
-     * saturate the CPU even on capable notebooks, while VLC's `any` mode selects the available
-     * D3D11VA/DXVA path and falls back according to the bundled engine's own codec support.
+     * The app's own players all ask for [VlcHardwareDecoding.AUTOMATIC]: VLC's `any` mode selects
+     * the available D3D11VA/DXVA path and falls back to software for a codec the card cannot
+     * decode. Software stays the default of a bare player only.
      */
     private val hardwareDecoding: VlcHardwareDecoding = VlcHardwareDecoding.DISABLED,
+    /**
+     * Whether to enlarge the picture with the graphics card's own super resolution.
+     *
+     * For one title at full size, not for multiview's small tiles. VLC's ordinary scaler is used
+     * where the card offers none. Never for HDR, which it tints: see [relaunchWithoutUpscaling].
+     */
+    private val sharpUpscaling: Boolean = false,
     /** Optional delay used by multiview so four provider requests do not arrive as one burst. */
     private val startupDelayMillis: Long = 0L,
     /**
@@ -248,6 +254,12 @@ class VlcDesktopPlayer(
      */
     @Volatile
     private var canvas: Canvas? = null
+
+    /** Cleared for good once a title turns out to be HDR. Control thread only. */
+    private var upscalingAllowed = sharpUpscaling
+
+    /** Whether the running engine was started with the scaler. Control thread only. */
+    private var upscalingActive = false
 
     /** The running [pollState] schedule, replaced when the engine is relaunched. */
     private var pollTask: java.util.concurrent.ScheduledFuture<*>? = null
@@ -789,6 +801,9 @@ class VlcDesktopPlayer(
             } else {
                 listOf("--http-host=127.0.0.1", "--http-port=$port", "--http-password=$password")
             }
+        // Only for the engine shipped with the app. An older VLC installed on the computer does not
+        // know the option, and refuses to start at all when given one it does not know.
+        upscalingActive = upscalingAllowed && executable == findBundledVlcExecutable()
         val child =
             ProcessBuilder(
                 executable.absolutePath,
@@ -864,12 +879,14 @@ class VlcDesktopPlayer(
                 // not over a bright scene.
                 "--freetype-background-opacity=${if (subtitleStyle.background) 160 else 0}",
                 hardwareDecoding.vlcArgument,
+                *upscalingArguments(upscalingActive).toTypedArray(),
                 // Empty for the system default, which is the important case: any explicit speaker
                 // setting overrides a working Windows configuration, and asking for more speakers
                 // than the card has can silence playback rather than improve it.
                 *audioOutput.vlcArguments().toTypedArray(),
                 "--quiet",
             ).directory(executable.parentFile)
+                .apply { environment().putAll(VLC_ENVIRONMENT) }
                 // Discarded on purpose: VLC logs the MRL it was given, and for a provider source
                 // that string carries the username and password. A log file of those is exactly
                 // what this project's credential rules forbid, so failures are diagnosed through
@@ -928,11 +945,57 @@ class VlcDesktopPlayer(
         }
     }
 
+    /**
+     * Starts the engine again without super resolution, at the same moment of the title.
+     *
+     * The card's scaler is exact on ordinary video and tints HDR green: measured on screen, a grey
+     * of (114, 115, 114) became (110, 117, 112). Whether a title is HDR is only known once it has
+     * been opened, and the scaler is fixed when the process starts, so this is the one way to have
+     * sharpness on the first and right colours on the second. It happens in the first second.
+     *
+     * The old engine is gone before the new one opens the address: a provider that allows a single
+     * connection would refuse the second.
+     */
+    private fun relaunchWithoutUpscaling(positionMillis: Long) {
+        val request = lastRequest ?: return
+        val surface = canvas ?: return
+        upscalingAllowed = false
+        upscalingActive = false
+        println("[$logTag] HDR title: restarting without super resolution")
+        val old =
+            synchronized(processLock) {
+                val running = process
+                process = null
+                remote = null
+                running
+            }
+        runCatching {
+            old?.destroy()
+            if (old?.waitFor(PROCESS_EXIT_GRACE_MILLIS, TimeUnit.MILLISECONDS) == false) {
+                old.destroyForcibly()
+            }
+        }
+        releaseClaimedPort()
+        runCatching { configFile?.delete() }
+        configFile = null
+        // The resume seek may not have been applied yet, or not be visible in the position yet.
+        val resumeAt = maxOf(positionMillis, pendingSeekMillis ?: 0L, request.startPositionMillis)
+        pendingSeekMillis = null
+        everPlayed = false
+        unhealthySince = 0L
+        started.set(false)
+        startIfNeeded(surface, request.copy(startPositionMillis = resumeAt))
+    }
+
     private fun pollState() {
         if (disposed.get()) return
         val control = synchronized(processLock) { remote } ?: return
         runCatching {
             val status = control.status()
+            if (upscalingActive && status.declaresHdr()) {
+                relaunchWithoutUpscaling(status.long("time") * 1_000L)
+                return@runCatching
+            }
             val stateName = status.string("state")?.lowercase()
             // The state name and length only — never the input, which for a provider source carries
             // the credentials. Enough to tell "never started" from "started and stopped", which is
@@ -1419,7 +1482,7 @@ class VlcDesktopPlayer(
 enum class VlcHardwareDecoding(
     val vlcValue: String,
 ) {
-    /** Compatibility-first default for one full-size title. */
+    /** Software only: works everywhere, at the cost of the processor. */
     DISABLED("none"),
 
     /** Let VLC select D3D11VA/DXVA when the codec and GPU support it. */
@@ -1593,6 +1656,36 @@ internal const val DEFAULT_NETWORK_CACHING_MILLIS = 1_500
  */
 internal fun brightnessArguments(brightness: Double): List<String> =
     if (brightness == 1.0) emptyList() else listOf("--video-filter=adjust", "--brightness=$brightness")
+
+/**
+ * Keeps VLC's status document in English, whatever the language of Windows.
+ *
+ * VLC translates the document's own keys: on a Portuguese Windows `Stream 1` arrives as
+ * `Transmissão 1` and `Audio` as `Áudio`, so no track was ever recognised and the audio and
+ * subtitle lists stayed empty. Nothing VLC says is shown to the viewer, so only this reading of it
+ * changes.
+ */
+internal val VLC_ENVIRONMENT: Map<String, String> = mapOf("LANGUAGE" to "en")
+
+/** Super resolution by the graphics card, for the engine that knows the option. */
+internal fun upscalingArguments(active: Boolean): List<String> =
+    if (active) listOf("--d3d11-upscale-mode=super") else emptyList()
+
+/**
+ * Whether the title playing is HDR, going by the colours its video stream declares.
+ *
+ * Judged by the value rather than by a key, because VLC can translate the keys: "BT.2020" is the
+ * name of the standard in every language, and HDR10 and HLG both use it. The title's own metadata is left
+ * out, since a release name can say anything.
+ */
+internal fun JsonObject.declaresHdr(): Boolean {
+    val category =
+        (get("information") as? JsonObject)?.get("category") as? JsonObject ?: return false
+    return category.entrySet().any { (name, stream) ->
+        name != "meta" && stream is JsonObject &&
+            stream.entrySet().any { (_, value) -> value.isJsonPrimitive && "BT.2020" in value.asString }
+    }
+}
 
 /**
  * The brightness the next title will start with, shared by every player in this process.

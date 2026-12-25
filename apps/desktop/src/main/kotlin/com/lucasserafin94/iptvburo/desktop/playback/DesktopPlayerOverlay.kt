@@ -144,6 +144,10 @@ fun DesktopPlayerOverlay(
                 subtitleStyle = subtitleStyle,
                 audioOutput = audioOutput,
                 text = screenText,
+                // One picture at full size is what the graphics card is for: a 4K film took almost
+                // two whole processor cores without it, and the sharpening runs there as well.
+                hardwareDecoding = VlcHardwareDecoding.AUTOMATIC,
+                sharpUpscaling = true,
                 // Two minutes ahead for a film or an episode, so a connection that drops and comes
                 // back never reaches the picture. A live channel keeps its small reservoir: what
                 // has not been broadcast cannot be read early, and buffering it heavily only starts

@@ -4,6 +4,18 @@ Todas as mudanças relevantes do IPTV BURO serão registradas neste arquivo.
 
 ## [Não lançado]
 
+## [4.6.2] - 2026-12-25 (Windows, macOS, Android)
+
+### Melhorado
+
+- **Windows**: a placa de vídeo passa a decodificar os vídeos, com muito menos uso do processador,
+  e a deixar mais nítidos os que têm resolução menor que a da tela, nas placas que oferecem isso.
+  Em HDR a nitidez extra fica desligada, porque alterava as cores.
+
+### Corrigido
+
+- **Windows**: a lista de áudios e legendas aparecia vazia quando o Windows não estava em inglês.
+
 ## [4.6.1] - 2026-12-25 (Windows, macOS, Android)
 
 ### Corrigido

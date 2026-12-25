@@ -72,6 +72,8 @@ interface DesktopVideoPlayer {
             subtitleStyle: SubtitleStyle = SubtitleStyle(),
             audioOutput: AudioOutputMode = AudioOutputMode.SYSTEM,
             hardwareDecoding: VlcHardwareDecoding = VlcHardwareDecoding.DISABLED,
+            /** Windows only: see [VlcDesktopPlayer]. The macOS engine has no such scaler. */
+            sharpUpscaling: Boolean = false,
             startupDelayMillis: Long = 0L,
             networkCachingMillis: Int,
             logTag: String = "player",
@@ -91,6 +93,7 @@ interface DesktopVideoPlayer {
                     subtitleStyle = subtitleStyle,
                     audioOutput = audioOutput,
                     hardwareDecoding = hardwareDecoding,
+                    sharpUpscaling = sharpUpscaling,
                     startupDelayMillis = startupDelayMillis,
                     networkCachingMillis = networkCachingMillis,
                     logTag = logTag,
