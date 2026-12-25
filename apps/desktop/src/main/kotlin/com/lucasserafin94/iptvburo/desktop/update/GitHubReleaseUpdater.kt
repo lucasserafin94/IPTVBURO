@@ -653,8 +653,13 @@ private fun openMacDiskImage(path: Path): Boolean =
  */
 internal fun windowsUpdatesDirectory(): Path = DesktopStorage.localData().resolve("updates")
 
+/**
+ * Releases from 4.6.1 name the MSI "Windows-IPTV-BURO-...". Every app up to 4.6.0 only accepts a name
+ * that starts with IPTV, and its updater removes the app instead of replacing it, so it must not be
+ * offered these installers: that name is what keeps it from trying.
+ */
 internal fun isWindowsInstallerName(value: String): Boolean =
-    value.matches(Regex("(?i)IPTV[-_]?BURO[-_A-Za-z0-9.]*\\.msi"))
+    value.matches(Regex("(?i)(Windows-)?IPTV[-_]?BURO[-_A-Za-z0-9.]*\\.msi"))
 
 /** The explicit marker emitted by preview-release.yml when no Authenticode certificate is present. */
 private fun isUnsignedPreviewInstaller(value: String): Boolean =

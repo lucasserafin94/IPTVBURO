@@ -90,13 +90,20 @@ class BrightnessControlTest {
     @Test
     fun `the remembered brightness is passed when a title starts`() {
         assertTrue(
-            "\"--brightness=\$pendingBrightness\"" in source,
+            "*brightnessArguments(pendingBrightness)" in source,
             "the adjust filter is built at startup, and that is the only place this can apply",
         )
+        assertEquals(listOf("--video-filter=adjust", "--brightness=0.6"), brightnessArguments(0.6))
         assertFalse(
             "\"--brightness=1.0\"" in source,
             "a fixed value here ignores whatever the viewer chose",
         )
+    }
+
+    /** VLC's adjust filter tints the picture green even at its neutral value. */
+    @Test
+    fun `the source's own brightness leaves the picture unfiltered`() {
+        assertEquals(emptyList(), brightnessArguments(1.0))
     }
 
     /**

@@ -21,7 +21,7 @@ plugins {
 }
 
 group = "com.lucasserafin94.iptvburo"
-version = "4.6.0"
+version = "4.6.1"
 
 val desktopReleaseVersion = version.toString()
 

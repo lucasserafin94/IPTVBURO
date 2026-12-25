@@ -404,4 +404,13 @@ class GitHubReleaseUpdaterTest {
             "and the release has to be compared against that baseline, not against the running build",
         )
     }
+
+    @Test
+    fun `the installer name that older apps ignore is accepted`() {
+        val name = "Windows-IPTV-BURO-v4.6.1-windows-x64-unsigned.msi"
+        val acceptedUpTo460 = Regex("(?i)IPTV[-_]?BURO[-_A-Za-z0-9.]*\\.msi")
+
+        assertTrue(isWindowsInstallerName(name))
+        assertTrue(!name.matches(acceptedUpTo460), "an app up to 4.6.0 would remove itself installing this")
+    }
 }

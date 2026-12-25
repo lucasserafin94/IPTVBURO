@@ -851,15 +851,9 @@ class VlcDesktopPlayer(
                 // The adjust filter has to be in the chain when the video output is built. Enabling
                 // it later over the control interface returns success and changes nothing: the
                 // chain is already running, and with a GPU output there is no software stage left
-                // to insert it into. Declared here at its neutral value, it costs nothing until the
-                // brightness control is actually moved.
-                "--video-filter=adjust",
-                // The remembered value, not a fixed 1.0.
-                //
-                // This is the only place brightness can be set at all: the filter is built with the
-                // video chain, and the HTTP control interface has no command to change it after the
-                // fact. Hardcoding 1.0 here is what made the slider permanently decorative.
-                "--brightness=$pendingBrightness",
+                // to insert it into. Only when the viewer asked for another brightness, though: see
+                // [brightnessArguments].
+                *brightnessArguments(pendingBrightness).toTypedArray(),
                 // Subtitle appearance, declared at startup for the same reason as the adjust
                 // filter: the text renderer is built with the video chain, and changing these
                 // afterwards over the control interface has no effect on a running one.
@@ -1589,6 +1583,16 @@ internal const val VLC_PROCESS_EXIT_GRACE_MILLIS = 1_500L
 
 /** VLC's own default, kept for the single-title player where the stream has the line to itself. */
 internal const val DEFAULT_NETWORK_CACHING_MILLIS = 1_500
+
+/**
+ * The adjust filter at [brightness], or nothing at all when the picture is the source's own.
+ *
+ * The filter is not neutral at 1.0. Its rounding pulls both chroma planes down, which tints the
+ * whole picture green: measured on screen, a 128 grey came out as (125, 128, 125) and black as
+ * (0, 1, 0), against exact values with the filter left out. HDR10 was tinted the same way.
+ */
+internal fun brightnessArguments(brightness: Double): List<String> =
+    if (brightness == 1.0) emptyList() else listOf("--video-filter=adjust", "--brightness=$brightness")
 
 /**
  * The brightness the next title will start with, shared by every player in this process.

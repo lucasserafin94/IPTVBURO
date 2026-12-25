@@ -191,7 +191,7 @@ jobs:
           $suffix = if ($signedBuild) { '' } else { '-unsigned' }
           Copy-Item `
             -LiteralPath $packages[0].FullName `
-            -Destination "artifacts\IPTV-BURO-$env:RELEASE_TAG-windows-x64$suffix.msi"
+            -Destination "artifacts\Windows-IPTV-BURO-$env:RELEASE_TAG-windows-x64$suffix.msi"
 
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
@@ -265,6 +265,7 @@ jobs:
           else
             RELEASE_NOTES="Signed Windows package, macOS and Android packages."
           fi
+          RELEASE_NOTES="${RELEASE_NOTES} Windows 4.6.0 or earlier: do not update from inside the app; close it, then download and run this MSI once. Profiles and favourites are kept."
           # The Mac images are not signed with an Apple Developer ID yet, so macOS refuses the first
           # open. Saying how to get past it is the difference between "it is broken" and an app.
           RELEASE_NOTES="${RELEASE_NOTES} macOS: choose arm64 for Apple Silicon (M1 or newer) or x64 for Intel. The app is not signed by Apple yet: after dragging it to Applications, right-click it and choose Open (on macOS 15: System Settings > Privacy & Security > Open Anyway)."

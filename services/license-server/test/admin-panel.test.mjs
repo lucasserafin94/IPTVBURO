@@ -413,7 +413,7 @@ test('Macs have a name and old builds are flagged', () => {
   assert.match(adminPage(), /<option value="MACOS">/);
   assert.equal(context.isOutdated({ platform: 'WINDOWS', app_version: '3.9.0' }), true);
   assert.equal(context.isOutdated({ platform: 'MACOS', app_version: '4.4.9' }), true);
-  assert.equal(context.isOutdated({ platform: 'ANDROID', app_version: '4.6.0' }), false);
+  assert.equal(context.isOutdated({ platform: 'ANDROID', app_version: '4.6.1' }), false);
 });
 
 test('the filter keeps the list of devices about to expire when it is refreshed', () => {

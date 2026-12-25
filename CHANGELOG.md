@@ -4,6 +4,16 @@ Todas as mudanças relevantes do IPTV BURO serão registradas neste arquivo.
 
 ## [Não lançado]
 
+## [4.6.1] - 2026-12-25 (Windows, macOS, Android)
+
+### Corrigido
+
+- **Windows**: atualizar pelo app podia remover o programa sem instalar a versão nova. Quem está
+  na 4.6.0 ou anterior deve fechar o app, baixar esta versão pelo GitHub e instalar uma vez; os
+  perfis e favoritos são mantidos.
+- **Windows**: a imagem dos vídeos saía levemente esverdeada, também em HDR. Com o brilho em 100%,
+  as cores agora são as do próprio vídeo.
+
 ## [4.6.0] - 2026-12-24 (Windows, macOS, Android)
 
 ### Corrigido
